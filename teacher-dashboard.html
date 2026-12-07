@@ -1644,15 +1644,98 @@
             renderExamAnalysis();
         }
 
-        function renderExamAnalysis() {
+        async function renderExamAnalysis() {
             const examId = document.getElementById('analysisExamSelect').value;
             const exam = currentExamList.find(e => e.examId === examId);
             if (!exam) return;
             const container = document.getElementById('examAnalysisContent');
-            let h = `<div class="class-info-banner"><span>考试名称：<b>${exam.examName}</b></span><span>参考人数：<b>${exam.totalStudents}</b> 人</span><span>综合平均分：<b>${exam.overallAvg}</b> 分</span></div><div class="points-table-container"><table class="points-table"><thead><tr><th>科目</th><th>参考人数</th><th>平均分</th><th>最高分</th><th>最低分</th><th>优秀率 (≥85)</th><th>及格率 (≥60)</th></tr></thead><tbody>`;
+            container.innerHTML = `<div class="loading">正在进行测量学诊断...</div>`;
+            let raw = [];
+            try {
+                const t = getToken();
+                const r = await fetch(API_BASE + `/scores/exam/${examId}`, { headers: { 'Authorization': 'Bearer ' + t } });
+                const d = await r.json();
+                if (Array.isArray(d)) raw = d;
+            } catch (e) { console.error('获取原始成绩失败:', e); }
+
+            let h = `<div class="class-info-banner"><span>考试名称：<b>${exam.examName}</b></span><span>参考人数：<b>${exam.totalStudents}</b> 人</span><span>综合平均分：<b>${exam.overallAvg}</b> 分</span></div>`;
+            h += `<div class="points-table-container"><table class="points-table"><thead><tr><th>科目</th><th>参考人数</th><th>平均分</th><th>最高分</th><th>最低分</th><th>优秀率 (≥85)</th><th>及格率 (≥60)</th></tr></thead><tbody>`;
             exam.subjectStats.forEach(s => { h += `<tr><td><strong>${s.subject}</strong></td><td>${s.count}</td><td class="points-positive">${s.avg}</td><td style="color:#4CAF50;">${s.max}</td><td style="color:#f44336;">${s.min}</td><td>${s.excellentRate}%</td><td>${s.passRate}%</td></tr>`; });
             h += `</tbody></table></div>`;
+
+            if (!raw.length) {
+                h += `<div class="empty-state" style="margin-top:20px;">该考试暂无可用原始成绩，无法计算难度/区分度</div>`;
+                container.innerHTML = h;
+                return;
+            }
+            const fullScore = Math.max(100, ...exam.subjectStats.map(s => parseFloat(s.max) || 0));
+            const stats = computeExamMetrics(raw, fullScore);
+            const keys = Object.keys(stats);
+            const n = keys.length ? Math.max(...keys.map(k => stats[k].count)) : 0;
+            h += `<h3 style="margin:25px 0 10px;">📐 测量学诊断（难度 × 区分度）</h3>`;
+            if (n < 20) h += `<div style="background:#fff3e0;border-left:4px solid #ff9800;padding:10px;margin-bottom:10px;font-size:13px;">当前样本量 ${n} 人，区分度结果仅供参考，不作为唯一决策依据。</div>`;
+            h += `<div class="points-table-container"><table class="points-table"><thead><tr><th>科目</th><th>N</th><th>平均分</th><th>标准差</th><th>难度P</th><th>区分度D</th><th>得分率</th><th>判读</th></tr></thead><tbody>`;
+            keys.forEach(k => {
+                const s = stats[k];
+                let verdict = '', color = '#333';
+                if (s.p >= 0.4 && s.p <= 0.7 && s.d >= 0.3) { verdict = '黄金题：真实差异，可做分层诊断'; color = '#4CAF50'; }
+                else if (s.p < 0.4 && s.d < 0.2) { verdict = '全班性漏洞：优先排查教学环节/命题'; color = '#f44336'; }
+                else if (s.p > 0.9 && s.d < 0.2) { verdict = '送分题：占比过高会掩盖问题'; color = '#ff9800'; }
+                else if (s.p < 0.4 && s.d >= 0.3) { verdict = '拔尖题：可用于培优，不作全班依据'; color = '#667eea'; }
+                else if (s.d < 0.2) { verdict = '区分不足：检查命题或教学覆盖'; color = '#ff9800'; }
+                else { verdict = '基本正常'; }
+                h += `<tr><td><strong>${k}</strong></td><td>${s.count}</td><td>${s.avg}</td><td>${s.sd}</td><td>${s.p}</td><td style="color:${s.d >= 0.3 ? '#4CAF50' : s.d < 0.2 ? '#f44336' : '#ff9800'};font-weight:bold;">${s.d}</td><td>${s.rate}%</td><td style="color:${color};font-size:13px;">${verdict}</td></tr>`;
+            });
+            h += `</tbody></table></div>`;
+            const weak = keys.filter(k => stats[k].rate < 70).sort((a, b) => stats[a].rate - stats[b].rate);
+            h += `<div style="background:#f8f9fa;border-left:4px solid #667eea;padding:15px;margin-top:20px;"><h3 style="margin-bottom:10px;">🎯 诊断结论与教学建议</h3>`;
+            if (weak.length) {
+                h += `<p style="font-size:13px;line-height:1.8;">得分率低于 70% 的科目：<b>${weak.join('、')}</b>。其中 <b>${weak[0]}</b> 最低（${stats[weak[0]].rate}%）。</p>`;
+                const classWide = weak.filter(k => stats[k].d < 0.2);
+                if (classWide.length) h += `<p style="font-size:13px;line-height:1.8;">${classWide.join('、')} 属于<b>得分率低且区分度低</b>——这是全班性教学环节缺口，建议本周内安排 1 课时专题重讲，配 3-5 道变式练习，下次小测复测得分率，而不是让学生自行看书。</p>`;
+                const layered = weak.filter(k => stats[k].d >= 0.2);
+                if (layered.length) h += `<p style="font-size:13px;line-height:1.8;">${layered.join('、')} 区分度较高，说明是<b>班级分层差异</b>而非全班性漏洞。建议分 A/B 两层：A 层布置拓展任务，B 层安排 20 分钟小组辅导 + 基础变式练习。</p>`;
+            } else {
+                h += `<p style="font-size:13px;line-height:1.8;">本次各科目得分率均在 70% 以上，整体掌握良好。保持现有教学节奏，关注个别学生即可。</p>`;
+            }
+            h += `<p style="font-size:12px;color:#999;margin-top:10px;">说明：难度P=平均分/满分；区分度D=前27%高分组得分率−后27%低分组得分率；标准差反映分数离散程度。单次数据存在偶然性，建议结合多次考试趋势判断。</p></div>`;
             container.innerHTML = h;
+        }
+
+        function computeExamMetrics(raw, fullScore) {
+            const full = fullScore || 100;
+            const bySubject = {};
+            raw.forEach(d => {
+                const s = d.subject || d.subjectName || '未分类';
+                const score = parseFloat(d.score);
+                if (isNaN(score)) return;
+                if (!bySubject[s]) bySubject[s] = [];
+                bySubject[s].push(score);
+            });
+            const out = {};
+            Object.keys(bySubject).forEach(s => {
+                const arr = bySubject[s].slice().sort((a, b) => a - b);
+                const n = arr.length;
+                if (!n) return;
+                const avg = arr.reduce((a, b) => a + b, 0) / n;
+                const variance = arr.reduce((sum, x) => sum + (x - avg) * (x - avg), 0) / n;
+                const sd = Math.sqrt(variance);
+                const p = avg / full;
+                const k = Math.max(1, Math.round(n * 0.27));
+                const low = arr.slice(0, k), high = arr.slice(n - k);
+                const lowAvg = low.reduce((a, b) => a + b, 0) / low.length;
+                const highAvg = high.reduce((a, b) => a + b, 0) / high.length;
+                const d = (highAvg - lowAvg) / full;
+                out[s] = {
+                    count: n,
+                    avg: avg.toFixed(1),
+                    sd: sd.toFixed(1),
+                    p: p.toFixed(2),
+                    d: d.toFixed(2),
+                    rate: (p * 100).toFixed(1)
+                };
+            });
+            return out;
         }
 
         // 4. 个人趋势 (雷达图/折线图)
@@ -1989,6 +2072,444 @@
         function confirmNewSchedule() { const nn = document.getElementById('newScheduleNameInput').value.trim(); if (!nn) return; if (allSchedules[nn]) { alert('已存在'); return; } allSchedules[nn] = { periodTimes: JSON.parse(JSON.stringify(defaultPeriodTimes)), courses: [] }; currentScheduleName = nn; scheduleData = []; persistAllSchedules(); document.getElementById('newScheduleFormContainer').innerHTML = ''; renderMainSchedule(); }
         function cancelNewSchedule() { document.getElementById('newScheduleFormContainer').innerHTML = ''; }
 
+        // ==================== 通用模块框架：配置驱动 CRUD ====================
+        // 所有模块数据统一走云端系统数据区（cloudGet/cloudSet），localStorage 仅作离线缓存。
+        const MODULE_DEFS = {
+            'homework-list': { title: '作业列表', icon: '📚', group: 'subject', fields: [
+                {k:'date',label:'布置日期',t:'date',req:true},
+                {k:'subject',label:'科目',t:'select',opts:['语文','数学','英语','物理','化学','生物','历史','地理','道德与法治','体育','音乐','美术','其他']},
+                {k:'title',label:'作业内容',t:'text',req:true},
+                {k:'type',label:'作业类型',t:'select',opts:['书面作业','实践作业','阅读作业','背诵作业','其他']},
+                {k:'deadline',label:'截止日期',t:'date'},
+                {k:'assignCount',label:'布置人数',t:'number'},
+                {k:'submitCount',label:'提交人数',t:'number'},
+                {k:'correctStatus',label:'批改状态',t:'select',opts:['未批改','批改中','已批改']},
+                {k:'note',label:'备注',t:'textarea'}
+            ]},
+            'discipline-records': { title: '违纪记录明细', icon: '📋', group: 'type', fields: [
+                {k:'date',label:'发生日期',t:'date',req:true},
+                {k:'studentId',label:'学号',t:'text'},
+                {k:'name',label:'学生姓名',t:'text',req:true},
+                {k:'type',label:'违纪类型',t:'select',opts:['迟到','旷课','作业未交','课堂纪律','打架','携带违禁品','其他']},
+                {k:'level',label:'严重程度',t:'select',opts:['一般','较重','严重']},
+                {k:'description',label:'情况描述',t:'textarea'},
+                {k:'handle',label:'处理方式',t:'text'},
+                {k:'result',label:'处理结果',t:'textarea'},
+                {k:'follower',label:'跟进人',t:'text'}
+            ]},
+            activities: { title: '班级活动', icon: '🎉', group: 'type', fields: [
+                {k:'date',label:'活动日期',t:'date',req:true},
+                {k:'name',label:'活动名称',t:'text',req:true},
+                {k:'type',label:'活动类型',t:'select',opts:['主题班会','文体活动','社会实践','志愿服务','竞赛活动','其他']},
+                {k:'place',label:'活动地点',t:'text'},
+                {k:'host',label:'负责人',t:'text'},
+                {k:'count',label:'参与人数',t:'number'},
+                {k:'summary',label:'活动小结',t:'textarea'}
+            ]},
+            cleaning: { title: '班级卫生', icon: '🧹', group: 'area', fields: [
+                {k:'date',label:'检查日期',t:'date',req:true},
+                {k:'area',label:'检查区域',t:'select',opts:['教室','走廊','清洁区','宿舍','功能室','其他']},
+                {k:'checker',label:'检查人',t:'text'},
+                {k:'score',label:'得分',t:'number'},
+                {k:'problem',label:'发现问题',t:'textarea'},
+                {k:'rectify',label:'整改情况',t:'textarea'}
+            ]},
+            leave: { title: '请假管理', icon: '🏥', group: 'status', fields: [
+                {k:'studentId',label:'学号',t:'text',req:true},
+                {k:'name',label:'学生姓名',t:'text',req:true},
+                {k:'type',label:'请假类型',t:'select',opts:['病假','事假','其他']},
+                {k:'startDate',label:'开始日期',t:'date'},
+                {k:'endDate',label:'结束日期',t:'date'},
+                {k:'days',label:'天数',t:'number'},
+                {k:'reason',label:'请假事由',t:'text'},
+                {k:'approver',label:'审批人',t:'text'},
+                {k:'status',label:'状态',t:'select',opts:['待审批','已批准','已驳回','已销假']}
+            ]},
+            'emotion-warning': { title: '学生情绪预警', icon: '😟', group: 'level', fields: [
+                {k:'date',label:'观察日期',t:'date',req:true},
+                {k:'studentId',label:'学号',t:'text'},
+                {k:'name',label:'学生姓名',t:'text',req:true},
+                {k:'level',label:'预警等级',t:'select',opts:['红色','橙色','黄色']},
+                {k:'performance',label:'异常表现',t:'textarea'},
+                {k:'trigger',label:'可能诱因',t:'text'},
+                {k:'measure',label:'干预措施',t:'textarea'},
+                {k:'status',label:'跟进状态',t:'select',opts:['待跟进','跟进中','已缓解','持续观察']}
+            ]},
+            'special-constitution': { title: '特殊体质登记', icon: '🏥', group: 'type', fields: [
+                {k:'studentId',label:'学号',t:'text',req:true},
+                {k:'name',label:'学生姓名',t:'text',req:true},
+                {k:'type',label:'体质类型',t:'select',opts:['食物过敏','药物过敏','哮喘','心脏病','癫痫','其他']},
+                {k:'detail',label:'具体情况',t:'textarea'},
+                {k:'trigger',label:'诱发因素',t:'text'},
+                {k:'emergency',label:'应急处理',t:'textarea'},
+                {k:'notice',label:'告知情况',t:'text'},
+                {k:'status',label:'状态',t:'select',opts:['在读','已毕业','转出']}
+            ]},
+            'dropout-risk': { title: '辍学风险预警', icon: '🚫', group: 'level', fields: [
+                {k:'studentId',label:'学号',t:'text',req:true},
+                {k:'name',label:'学生姓名',t:'text',req:true},
+                {k:'level',label:'风险等级',t:'select',opts:['高风险','中风险','低风险']},
+                {k:'factors',label:'风险因素',t:'textarea'},
+                {k:'attendance',label:'出勤情况',t:'text'},
+                {k:'measure',label:'干预措施',t:'textarea'},
+                {k:'owner',label:'责任人',t:'text'},
+                {k:'status',label:'当前状态',t:'select',opts:['跟进中','已劝返','持续跟踪','已解除']}
+            ]},
+            'return-tracking': { title: '未返校跟踪', icon: '🔍', group: 'status', fields: [
+                {k:'studentId',label:'学号',t:'text',req:true},
+                {k:'name',label:'学生姓名',t:'text',req:true},
+                {k:'leaveDate',label:'离校日期',t:'date'},
+                {k:'reason',label:'未返校原因',t:'text'},
+                {k:'contactDate',label:'联系日期',t:'date'},
+                {k:'contactWay',label:'联系方式',t:'select',opts:['电话','微信','家访','其他']},
+                {k:'feedback',label:'沟通反馈',t:'textarea'},
+                {k:'returnDate',label:'返校日期',t:'date'},
+                {k:'status',label:'跟踪状态',t:'select',opts:['未联系','联系中','已返校','无法联系']}
+            ]},
+            'conflict-resolution': { title: '矛盾排查', icon: '🤝', group: 'type', fields: [
+                {k:'date',label:'发生日期',t:'date',req:true},
+                {k:'students',label:'涉及学生',t:'text',req:true},
+                {k:'type',label:'矛盾类型',t:'select',opts:['同学冲突','师生冲突','家校矛盾','其他']},
+                {k:'description',label:'情况描述',t:'textarea'},
+                {k:'cause',label:'原因分析',t:'textarea'},
+                {k:'process',label:'调解过程',t:'textarea'},
+                {k:'result',label:'处理结果',t:'textarea'},
+                {k:'status',label:'状态',t:'select',opts:['待处理','处理中','已化解']}
+            ]},
+            conversations: { title: '谈话记录', icon: '💬', group: 'type', fields: [
+                {k:'date',label:'谈话日期',t:'date',req:true},
+                {k:'studentId',label:'学号',t:'text'},
+                {k:'name',label:'学生姓名',t:'text',req:true},
+                {k:'type',label:'谈话类型',t:'select',opts:['学业指导','心理疏导','行为矫正','家校反馈','其他']},
+                {k:'topic',label:'谈话主题',t:'text'},
+                {k:'content',label:'谈话内容',t:'textarea'},
+                {k:'feedback',label:'学生反馈',t:'textarea'},
+                {k:'plan',label:'后续计划',t:'textarea'},
+                {k:'followDate',label:'跟进日期',t:'date'}
+            ]},
+            'parent-communication': { title: '家校沟通', icon: '📞', group: 'way', fields: [
+                {k:'date',label:'沟通日期',t:'date',req:true},
+                {k:'studentId',label:'学号',t:'text'},
+                {k:'name',label:'学生姓名',t:'text',req:true},
+                {k:'parent',label:'沟通对象',t:'text'},
+                {k:'way',label:'沟通方式',t:'select',opts:['电话','微信','家访','面谈','其他']},
+                {k:'topic',label:'沟通主题',t:'text'},
+                {k:'content',label:'沟通内容',t:'textarea'},
+                {k:'feedback',label:'家长反馈',t:'textarea'},
+                {k:'followup',label:'后续跟进',t:'textarea'}
+            ]},
+            'work-traces': { title: '工作留痕', icon: '📁', group: 'type', fields: [
+                {k:'date',label:'日期',t:'date',req:true},
+                {k:'type',label:'工作类型',t:'select',opts:['班会记录','班级活动','学生谈话','安全检查','其他']},
+                {k:'title',label:'工作标题',t:'text',req:true},
+                {k:'content',label:'工作内容',t:'textarea'},
+                {k:'result',label:'工作成效',t:'textarea'}
+            ]},
+            'training-records': { title: '培训记录', icon: '📝', group: 'type', fields: [
+                {k:'date',label:'培训日期',t:'date',req:true},
+                {k:'title',label:'培训名称',t:'text',req:true},
+                {k:'type',label:'培训类别',t:'select',opts:['校本培训','区级培训','市级培训','省级培训','网络研修']},
+                {k:'organizer',label:'主办单位',t:'text'},
+                {k:'hours',label:'学时',t:'number'},
+                {k:'content',label:'主要内容',t:'textarea'},
+                {k:'certificate',label:'证书情况',t:'text'}
+            ]},
+            'lecture-records': { title: '讲座记录', icon: '🎤', group: 'type', fields: [
+                {k:'date',label:'讲座日期',t:'date',req:true},
+                {k:'title',label:'讲座主题',t:'text',req:true},
+                {k:'type',label:'讲座类别',t:'select',opts:['教育理论','学科教学','班级管理','心理健康','信息技术','其他']},
+                {k:'speaker',label:'主讲人',t:'text'},
+                {k:'audience',label:'参与对象',t:'text'},
+                {k:'hours',label:'学时',t:'number'},
+                {k:'summary',label:'学习心得',t:'textarea'}
+            ]},
+            'activity-participation': { title: '活动参与', icon: '🎯', group: 'level', fields: [
+                {k:'date',label:'活动日期',t:'date',req:true},
+                {k:'name',label:'活动名称',t:'text',req:true},
+                {k:'role',label:'参与角色',t:'select',opts:['组织者','主讲人','评委','参与者','指导教师']},
+                {k:'level',label:'活动级别',t:'select',opts:['校级','区级','市级','省级','国家级']},
+                {k:'hours',label:'学时',t:'number'},
+                {k:'award',label:'获奖情况',t:'text'}
+            ]}
+        };
+
+        function modKey(m) { return 'mod::' + m + '::' + currentClass; }
+        function loadModData(m) {
+            const v = cloudGet(modKey(m));
+            if (Array.isArray(v)) return v;
+            try { const s = localStorage.getItem('mod_local_' + m + '_' + currentClass); if (s) { const d = JSON.parse(s); if (Array.isArray(d)) return d; } } catch (e) {}
+            return [];
+        }
+        function saveModData(m, data) {
+            localStorage.setItem('mod_local_' + m + '_' + currentClass, JSON.stringify(data));
+            cloudSet(modKey(m), data);
+        }
+        function modStatsHtml(m, rows) {
+            const def = MODULE_DEFS[m];
+            let html = `<div class="points-summary"><div class="points-summary-item"><span class="label">总记录</span><span class="value">${rows.length}</span></div>`;
+            if (def.group) {
+                const counts = {};
+                rows.forEach(r => { const k = r[def.group] || '未分类'; counts[k] = (counts[k] || 0) + 1; });
+                Object.keys(counts).sort((a,b) => counts[b] - counts[a]).slice(0, 5).forEach(k => {
+                    html += `<div class="points-summary-item"><span class="label">${k}</span><span class="value">${counts[k]}</span></div>`;
+                });
+            }
+            return html + `</div>`;
+        }
+        function renderGenericModule(m) {
+            const def = MODULE_DEFS[m];
+            const rows = loadModData(m);
+            const c = document.getElementById('mainContent');
+            const cols = def.fields.map(f => `<th>${f.label}</th>`).join('');
+            const body = rows.length ? rows.map((r, i) => `<tr>` + def.fields.map(f => {
+                let v = r[f.k] == null ? '' : String(r[f.k]);
+                if (v.length > 28) v = v.slice(0, 28) + '…';
+                return `<td title="${v.replace(/"/g,'&quot;')}">${v}</td>`;
+            }).join('') + `<td style="white-space:nowrap;"><button class="btn btn-edit" onclick="openModRecord('${m}',${i})">编辑</button> <button class="btn btn-delete" onclick="deleteModRecord('${m}',${i})">删除</button></td></tr>`).join('') : `<tr><td colspan="${def.fields.length + 1}" class="empty-state">暂无数据，点击「新增记录」开始</td></tr>`;
+            c.innerHTML = `<div class="points-header"><h2>${def.icon} ${def.title}</h2><div class="points-actions"><button class="btn-add" onclick="openModRecord('${m}')">➕ 新增记录</button><button class="btn-export" onclick="exportModExcel('${m}')">📤 导出Excel</button><button class="btn-import" onclick="showModImport('${m}')">📥 导入Excel</button></div></div><div class="class-info-banner"><span>当前班级：<span class="current-class">${currentClass || '未选择'}</span></span><span>记录条数：<b>${rows.length}</b> 条</span></div><div id="modImport_${m}"></div>${modStatsHtml(m, rows)}<div class="points-table-container"><table class="points-table"><thead><tr>${cols}<th>操作</th></tr></thead><tbody>${body}</tbody></table></div><div id="modForm_${m}"></div>`;
+        }
+        function openModRecord(m, idx) {
+            const def = MODULE_DEFS[m];
+            const rows = loadModData(m);
+            const rec = idx == null ? {} : rows[idx];
+            if (!rec) return;
+            const today = new Date().toISOString().slice(0, 10);
+            const fields = def.fields.map(f => {
+                const val = rec[f.k] == null ? '' : String(rec[f.k]).replace(/"/g, '&quot;');
+                let input;
+                if (f.t === 'textarea') input = `<textarea id="mf_${f.k}" rows="3" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:4px;">${val}</textarea>`;
+                else if (f.t === 'select') input = `<select id="mf_${f.k}" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:4px;"><option value="">请选择</option>${f.opts.map(o => `<option value="${o}" ${o === val ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+                else input = `<input type="${f.t}" id="mf_${f.k}" value="${f.t === 'date' && !val ? today : val}" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:4px;">`;
+                return `<div class="form-group"><label>${f.label}${f.req ? ' *' : ''}</label>${input}</div>`;
+            }).join('');
+            const box = document.getElementById('modForm_' + m);
+            box.innerHTML = `<div style="background:#f8f9fa;border:2px solid #667eea;border-radius:8px;padding:20px;margin:20px 0;"><h3 style="margin-bottom:15px;">${idx == null ? '新增' : '编辑'}${def.title}</h3><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">${fields}</div><div style="display:flex;gap:10px;margin-top:15px;"><button class="btn-save" onclick="saveModRecord('${m}',${idx == null ? -1 : idx})">💾 保存</button><button class="btn-cancel-inline" onclick="document.getElementById('modForm_${m}').innerHTML=''">取消</button></div></div>`;
+            box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        function saveModRecord(m, idx) {
+            const def = MODULE_DEFS[m];
+            const rows = loadModData(m);
+            const rec = {};
+            for (const f of def.fields) {
+                const el = document.getElementById('mf_' + f.k);
+                rec[f.k] = el ? el.value.trim() : '';
+                if (f.req && !rec[f.k]) { alert('请填写「' + f.label + '」'); return; }
+            }
+            if (idx < 0) rows.push(rec); else rows[idx] = rec;
+            saveModData(m, rows);
+            document.getElementById('modForm_' + m).innerHTML = '';
+            showToast('已保存并同步云端');
+            renderGenericModule(m);
+        }
+        function deleteModRecord(m, idx) {
+            if (!confirm('确定删除这条记录吗？')) return;
+            const rows = loadModData(m);
+            rows.splice(idx, 1);
+            saveModData(m, rows);
+            showToast('已删除');
+            renderGenericModule(m);
+        }
+        function exportModExcel(m) {
+            try {
+                const def = MODULE_DEFS[m], rows = loadModData(m);
+                if (!rows.length) { alert('当前没有数据可导出'); return; }
+                const data = rows.map(r => { const o = {}; def.fields.forEach(f => o[f.label] = r[f.k] || ''); return o; });
+                const ws = XLSX.utils.json_to_sheet(data);
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, def.title);
+                XLSX.writeFile(wb, currentClass + '_' + def.title + '.xlsx');
+            } catch (e) { alert('导出失败：' + e.message); }
+        }
+        function showModImport(m) {
+            document.getElementById('modImport_' + m).innerHTML = `<div style="background:#e0f7fa;border:2px solid #00bcd4;border-radius:5px;padding:10px;margin-bottom:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><input type="file" id="modFile_${m}" accept=".xlsx,.xls" onchange="importModExcel('${m}',this)"><button class="btn btn-cancel-inline" onclick="document.getElementById('modImport_${m}').innerHTML=''">取消</button></div>`;
+        }
+        function importModExcel(m, input) {
+            const f = input.files[0]; if (!f) return;
+            const r = new FileReader();
+            r.onload = function(e) {
+                try {
+                    const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+                    const jd = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+                    const def = MODULE_DEFS[m];
+                    const rows = jd.map(row => { const o = {}; def.fields.forEach(fld => o[fld.k] = String(row[fld.label] == null ? '' : row[fld.label]).trim()); return o; }).filter(o => def.fields.some(fld => fld.req && o[fld.k]));
+                    if (!rows.length) { alert('未解析到有效数据，请检查表头是否与字段名称一致'); return; }
+                    if (loadModData(m).length && !confirm('导入将覆盖现有 ' + loadModData(m).length + ' 条记录，继续？')) return;
+                    saveModData(m, rows);
+                    showToast('导入成功，共 ' + rows.length + ' 条');
+                    renderGenericModule(m);
+                } catch (err) { alert('导入失败：' + err.message); }
+            };
+            r.readAsArrayBuffer(f);
+        }
+
+        // ==================== 排座位 ====================
+        function seatKey() { return 'seating::' + currentClass; }
+        function loadSeating() {
+            const v = cloudGet(seatKey());
+            if (v && typeof v === 'object') return v;
+            try { const s = localStorage.getItem('seating_local_' + currentClass); if (s) return JSON.parse(s); } catch (e) {}
+            return { rows: 6, cols: 7, seats: {} };
+        }
+        function saveSeating(data) { localStorage.setItem('seating_local_' + currentClass, JSON.stringify(data)); cloudSet(seatKey(), data); }
+        function showSeatingModule() {
+            const st = loadSeating();
+            const c = document.getElementById('mainContent');
+            let html = `<div class="points-header"><h2>💺 排座位</h2><div class="points-actions"><button class="btn-add" onclick="autoArrangeSeats()">🔀 自动排座</button><button class="btn-save" onclick="randomArrangeSeats()">🎲 随机排座</button><button class="btn-export" onclick="exportSeating()">📤 导出</button><button class="btn-clear" onclick="clearSeats()">🗑️ 清空座位</button></div></div>
+            <div class="class-info-banner"><span>当前班级：<span class="current-class">${currentClass || '未选择'}</span></span><span>已落座：<b>${Object.keys(st.seats || {}).length}</b> / ${rosterStudents.length} 人</span></div>
+            <div style="display:flex;gap:10px;align-items:center;margin:15px 0;flex-wrap:wrap;"><label>行数：<input type="number" id="seatRows" value="${st.rows || 6}" min="2" max="12" style="width:70px;padding:6px;border:1px solid #ddd;border-radius:4px;"></label><label>列数：<input type="number" id="seatCols" value="${st.cols || 7}" min="2" max="12" style="width:70px;padding:6px;border:1px solid #ddd;border-radius:4px;"></label><button class="btn-save" onclick="resizeSeats()">应用布局</button><span style="color:#999;font-size:12px;">点击座位可安排/更换学生</span></div>
+            <div style="text-align:center;margin-bottom:10px;font-weight:bold;color:#667eea;">▶ 黑板 / 讲台 ◀</div>
+            <div id="seatGrid" style="overflow-x:auto;"></div>`;
+            c.innerHTML = html;
+            renderSeatGrid();
+        }
+        function renderSeatGrid() {
+            const grid = document.getElementById('seatGrid'); if (!grid) return;
+            const st = loadSeating();
+            const rows = st.rows || 6, cols = st.cols || 7, seats = st.seats || {};
+            let h = `<div style="display:inline-grid;grid-template-columns:repeat(${cols}, minmax(90px,1fr));gap:8px;min-width:${cols * 100}px;">`;
+            for (let r = 1; r <= rows; r++) {
+                for (let col = 1; col <= cols; col++) {
+                    const key = r + '-' + col;
+                    const sid = seats[key];
+                    const stu = sid ? rosterStudents.find(s => s.studentId === sid) : null;
+                    h += `<div onclick="openSeatPicker('${key}')" style="min-height:56px;border:2px solid ${stu ? '#667eea' : '#ddd'};background:${stu ? '#f0f0ff' : '#fff'};border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;padding:5px;"><span style="font-size:12px;color:#999;">${stu ? sid : key}</span><strong style="font-size:14px;">${stu ? stu.name : '＋'}</strong></div>`;
+                }
+            }
+            h += `</div>`;
+            grid.innerHTML = h;
+        }
+        function openSeatPicker(key) {
+            const st = loadSeating();
+            const opts = rosterStudents.map(s => `<option value="${s.studentId}" ${st.seats[key] === s.studentId ? 'selected' : ''}>${s.name}（${s.studentId}）</option>`).join('');
+            const div = document.createElement('div');
+            div.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:10000;display:flex;align-items:center;justify-content:center;';
+            div.innerHTML = `<div style="background:white;border-radius:10px;padding:24px;min-width:320px;"><h3 style="margin-bottom:15px;">安排座位 ${key}</h3><select id="seatStuSelect" style="width:100%;padding:10px;border:1px solid #ddd;border-radius:4px;margin-bottom:15px;"><option value="">-- 空座位 --</option>${opts}</select><div style="display:flex;gap:10px;justify-content:flex-end;"><button class="btn btn-confirm" onclick="confirmSeat('${key}',this)">确定</button><button class="btn btn-cancel-inline" onclick="this.closest('div[style*=fixed]').remove()">取消</button></div></div>`;
+            document.body.appendChild(div);
+        }
+        function confirmSeat(key, btn) {
+            const sid = document.getElementById('seatStuSelect').value;
+            const st = loadSeating();
+            if (!st.seats) st.seats = {};
+            Object.keys(st.seats).forEach(k => { if (st.seats[k] === sid && k !== key) delete st.seats[k]; });
+            if (sid) st.seats[key] = sid; else delete st.seats[key];
+            saveSeating(st);
+            btn.closest('div[style*=fixed]').remove();
+            renderSeatGrid();
+            showToast('座位已保存');
+        }
+        function resizeSeats() {
+            const rows = parseInt(document.getElementById('seatRows').value) || 6;
+            const cols = parseInt(document.getElementById('seatCols').value) || 7;
+            const st = loadSeating(); st.rows = rows; st.cols = cols; saveSeating(st); renderSeatGrid(); showToast('布局已更新');
+        }
+        function autoArrangeSeats() { arrangeSeats(false); }
+        function randomArrangeSeats() { arrangeSeats(true); }
+        function arrangeSeats(random) {
+            const st = loadSeating();
+            const list = rosterStudents.map(s => s.studentId).filter(Boolean);
+            if (random) list.sort(() => Math.random() - 0.5);
+            const seats = {}; let i = 0;
+            for (let r = 1; r <= (st.rows || 6) && i < list.length; r++) {
+                for (let c = 1; c <= (st.cols || 7) && i < list.length; c++) { seats[r + '-' + c] = list[i++]; }
+            }
+            st.seats = seats; saveSeating(st); renderSeatGrid(); showToast('排座完成并已保存');
+        }
+        function clearSeats() { if (!confirm('确定清空所有座位安排吗？')) return; const st = loadSeating(); st.seats = {}; saveSeating(st); renderSeatGrid(); }
+        function exportSeating() {
+            const st = loadSeating();
+            const data = Object.keys(st.seats || {}).map(k => { const s = rosterStudents.find(x => x.studentId === st.seats[k]); return { 位置: k, 学号: st.seats[k], 姓名: s ? s.name : '' }; });
+            if (!data.length) { alert('暂无座位数据'); return; }
+            const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '座位表'); XLSX.writeFile(wb, currentClass + '_座位表.xlsx');
+        }
+
+        // ==================== 班级记账 ====================
+        function financeKey() { return 'finance::' + currentClass; }
+        function loadFinance() { const v = cloudGet(financeKey()); if (Array.isArray(v)) return v; try { const s = localStorage.getItem('finance_local_' + currentClass); if (s) return JSON.parse(s); } catch (e) {} return []; }
+        function saveFinance(data) { localStorage.setItem('finance_local_' + currentClass, JSON.stringify(data)); cloudSet(financeKey(), data); }
+        function showFinanceModule(view) {
+            const all = loadFinance();
+            const rows = view === 'income' ? all.filter(r => r.type === '收入') : view === 'expense' ? all.filter(r => r.type === '支出') : all;
+            const income = all.filter(r => r.type === '收入').reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
+            const expense = all.filter(r => r.type === '支出').reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
+            const title = view === 'income' ? '收入详情' : view === 'expense' ? '支出详情' : '收支总览';
+            let body = rows.length ? rows.map((r, i) => {
+                const idx = all.indexOf(r);
+                return `<tr><td>${r.date || ''}</td><td><span style="color:${r.type === '收入' ? '#4CAF50' : '#f44336'};font-weight:bold;">${r.type || ''}</span></td><td>${r.category || ''}</td><td>${r.item || ''}</td><td style="font-weight:bold;color:${r.type === '收入' ? '#4CAF50' : '#f44336'};">${r.type === '收入' ? '+' : '-'}${r.amount || 0}</td><td>${r.handler || ''}</td><td>${r.note || ''}</td><td><button class="btn btn-edit" onclick="openFinanceRecord(${idx})">编辑</button> <button class="btn btn-delete" onclick="deleteFinanceRecord(${idx})">删除</button></td></tr>`;
+            }).join('') : `<tr><td colspan="8" class="empty-state">暂无记录</td></tr>`;
+            document.getElementById('mainContent').innerHTML = `<div class="points-header"><h2>💰 ${title}</h2><div class="points-actions"><button class="btn-add" onclick="openFinanceRecord()">➕ 记一笔</button><button class="btn-export" onclick="exportFinance()">📤 导出Excel</button></div></div><div class="class-info-banner"><span>当前班级：<span class="current-class">${currentClass || '未选择'}</span></span><span>记录：<b>${all.length}</b> 笔</span></div><div class="points-summary"><div class="points-summary-item"><span class="label">累计收入</span><span class="value" style="color:#4CAF50;">¥${income.toFixed(2)}</span></div><div class="points-summary-item"><span class="label">累计支出</span><span class="value" style="color:#f44336;">¥${expense.toFixed(2)}</span></div><div class="points-summary-item"><span class="label">当前结余</span><span class="value" style="color:#667eea;">¥${(income - expense).toFixed(2)}</span></div></div><div class="points-table-container"><table class="points-table"><thead><tr><th>日期</th><th>类型</th><th>分类</th><th>项目</th><th>金额</th><th>经手人</th><th>备注</th><th>操作</th></tr></thead><tbody>${body}</tbody></table></div><div id="financeForm"></div>`;
+        }
+        function openFinanceRecord(idx) {
+            const all = loadFinance(); const rec = idx == null ? {} : all[idx]; if (!rec) return;
+            const today = new Date().toISOString().slice(0, 10);
+            document.getElementById('financeForm').innerHTML = `<div style="background:#f8f9fa;border:2px solid #667eea;border-radius:8px;padding:20px;margin:20px 0;"><h3 style="margin-bottom:15px;">${idx == null ? '新增' : '编辑'}收支记录</h3><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;"><div class="form-group"><label>日期</label><input type="date" id="fin_date" value="${rec.date || today}" style="width:100%;padding:8px;border:1px solid #ddd;"></div><div class="form-group"><label>类型 *</label><select id="fin_type" style="width:100%;padding:8px;border:1px solid #ddd;"><option value="收入" ${rec.type === '收入' ? 'selected' : ''}>收入</option><option value="支出" ${rec.type === '支出' ? 'selected' : ''}>支出</option></select></div><div class="form-group"><label>分类</label><input id="fin_category" value="${rec.category || ''}" placeholder="如：班费/活动/资料" style="width:100%;padding:8px;border:1px solid #ddd;"></div><div class="form-group"><label>项目 *</label><input id="fin_item" value="${rec.item || ''}" style="width:100%;padding:8px;border:1px solid #ddd;"></div><div class="form-group"><label>金额 *</label><input type="number" id="fin_amount" value="${rec.amount || ''}" step="0.01" style="width:100%;padding:8px;border:1px solid #ddd;"></div><div class="form-group"><label>经手人</label><input id="fin_handler" value="${rec.handler || ''}" style="width:100%;padding:8px;border:1px solid #ddd;"></div><div class="form-group" style="grid-column:1/-1;"><label>备注</label><input id="fin_note" value="${rec.note || ''}" style="width:100%;padding:8px;border:1px solid #ddd;"></div></div><div style="display:flex;gap:10px;margin-top:15px;"><button class="btn-save" onclick="saveFinanceRecord(${idx == null ? -1 : idx})">💾 保存</button><button class="btn-cancel-inline" onclick="document.getElementById('financeForm').innerHTML=''">取消</button></div></div>`;
+        }
+        function saveFinanceRecord(idx) {
+            const g = id => document.getElementById(id).value.trim();
+            if (!g('fin_item') || !g('fin_amount')) { alert('请填写项目和金额'); return; }
+            const rec = { date: g('fin_date'), type: g('fin_type'), category: g('fin_category'), item: g('fin_item'), amount: parseFloat(g('fin_amount')) || 0, handler: g('fin_handler'), note: g('fin_note') };
+            const all = loadFinance(); if (idx < 0) all.push(rec); else all[idx] = rec;
+            saveFinance(all); document.getElementById('financeForm').innerHTML = ''; showToast('已保存并同步云端'); showFinanceModule('all');
+        }
+        function deleteFinanceRecord(idx) { if (!confirm('确定删除这笔记录吗？')) return; const all = loadFinance(); all.splice(idx, 1); saveFinance(all); showFinanceModule('all'); }
+        function exportFinance() { const all = loadFinance(); if (!all.length) { alert('暂无数据'); return; } const ws = XLSX.utils.json_to_sheet(all.map(r => ({ 日期: r.date, 类型: r.type, 分类: r.category, 项目: r.item, 金额: r.amount, 经手人: r.handler, 备注: r.note }))); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '班级账目'); XLSX.writeFile(wb, currentClass + '_班级账目.xlsx'); }
+
+        // ==================== 作业管理 ====================
+        function showHomeworkModule(view) {
+            if (view === 'stats') { showHomeworkStats(); return; }
+            renderGenericModule('homework-list');
+        }
+        function showHomeworkStats() {
+            const rows = loadModData('homework-list');
+            const bySubject = {};
+            let totalAssign = 0, totalSubmit = 0;
+            rows.forEach(r => {
+                const s = r.subject || '未分类';
+                if (!bySubject[s]) bySubject[s] = { count: 0, assign: 0, submit: 0 };
+                bySubject[s].count++;
+                bySubject[s].assign += parseInt(r.assignCount) || 0;
+                bySubject[s].submit += parseInt(r.submitCount) || 0;
+                totalAssign += parseInt(r.assignCount) || 0;
+                totalSubmit += parseInt(r.submitCount) || 0;
+            });
+            const rate = totalAssign ? (totalSubmit / totalAssign * 100).toFixed(1) : '0.0';
+            let h = `<div class="points-header"><h2>📊 作业统计看板</h2><div class="points-actions"><button class="btn-add" onclick="showModule('homework-list')">📚 返回作业列表</button></div></div><div class="points-summary"><div class="points-summary-item"><span class="label">作业总数</span><span class="value">${rows.length}</span></div><div class="points-summary-item"><span class="label">累计布置</span><span class="value">${totalAssign}</span></div><div class="points-summary-item"><span class="label">累计提交</span><span class="value">${totalSubmit}</span></div><div class="points-summary-item"><span class="label">平均提交率</span><span class="value">${rate}%</span></div></div><div class="points-table-container"><table class="points-table"><thead><tr><th>科目</th><th>作业次数</th><th>布置人次</th><th>提交人次</th><th>提交率</th></tr></thead><tbody>`;
+            Object.keys(bySubject).sort().forEach(s => { const v = bySubject[s]; const r = v.assign ? (v.submit / v.assign * 100).toFixed(1) : '0.0'; h += `<tr><td><strong>${s}</strong></td><td>${v.count}</td><td>${v.assign}</td><td>${v.submit}</td><td style="color:${r >= 90 ? '#4CAF50' : r >= 70 ? '#ff9800' : '#f44336'};font-weight:bold;">${r}%</td></tr>`; });
+            h += `</tbody></table></div>`;
+            document.getElementById('mainContent').innerHTML = h;
+        }
+        function showDisciplineDashboard() {
+            const rows = loadModData('discipline-records');
+            const byType = {}, byLevel = {}, byStudent = {};
+            rows.forEach(r => {
+                const t = r.type || '未分类', lv = r.level || '未分类', n = r.name || '未知';
+                byType[t] = (byType[t] || 0) + 1; byLevel[lv] = (byLevel[lv] || 0) + 1; byStudent[n] = (byStudent[n] || 0) + 1;
+            });
+            const top = Object.keys(byStudent).sort((a, b) => byStudent[b] - byStudent[a]).slice(0, 8);
+            let h = `<div class="points-header"><h2>⚠️ 违纪数据看板</h2><div class="points-actions"><button class="btn-add" onclick="showModule('discipline-records')">📋 查看明细</button></div></div><div class="points-summary"><div class="points-summary-item"><span class="label">违纪总数</span><span class="value">${rows.length}</span></div><div class="points-summary-item"><span class="label">涉及学生</span><span class="value">${Object.keys(byStudent).length}</span></div><div class="points-summary-item"><span class="label">严重违纪</span><span class="value" style="color:#f44336;">${byLevel['严重'] || 0}</span></div></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;"><div><h3 style="margin:15px 0 10px;">按类型分布</h3><div class="points-table-container"><table class="points-table"><thead><tr><th>类型</th><th>次数</th><th>占比</th></tr></thead><tbody>`;
+            Object.keys(byType).sort((a, b) => byType[b] - byType[a]).forEach(t => { h += `<tr><td>${t}</td><td>${byType[t]}</td><td>${rows.length ? (byType[t] / rows.length * 100).toFixed(1) : 0}%</td></tr>`; });
+            h += `</tbody></table></div></div><div><h3 style="margin:15px 0 10px;">重点关注学生</h3><div class="points-table-container"><table class="points-table"><thead><tr><th>学生</th><th>违纪次数</th></tr></thead><tbody>`;
+            top.forEach(n => { h += `<tr><td>${n}</td><td style="color:#f44336;font-weight:bold;">${byStudent[n]}</td></tr>`; });
+            h += `</tbody></table></div></div></div>`;
+            document.getElementById('mainContent').innerHTML = h;
+        }
+        function showRiskHome() {
+            const riskModules = [['emotion-warning', '学生情绪预警', '😟'], ['special-constitution', '特殊体质登记', '🏥'], ['dropout-risk', '辍学风险预警', '🚫'], ['return-tracking', '未返校跟踪', '🔍'], ['conflict-resolution', '矛盾排查', '🤝']];
+            let h = `<div class="points-header"><h2>🚨 风险预警首页</h2></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-top:20px;">`;
+            riskModules.forEach(([m, title, icon]) => {
+                const rows = loadModData(m);
+                const pending = rows.filter(r => r.status && /待|中|未|跟进中/.test(r.status)).length;
+                h += `<div style="background:white;border:1px solid #ddd;border-radius:10px;padding:20px;cursor:pointer;" onclick="showModule('${m}')"><div style="font-size:32px;margin-bottom:10px;">${icon}</div><h3 style="margin-bottom:10px;">${title}</h3><p style="color:#666;font-size:13px;">总记录 <b style="color:#667eea;">${rows.length}</b> 条</p><p style="color:#666;font-size:13px;">待处理 <b style="color:#f44336;">${pending}</b> 条</p></div>`;
+            });
+            h += `</div>`;
+            document.getElementById('mainContent').innerHTML = h;
+        }
+        function showHoursStats() {
+            const t = loadModData('training-records'), l = loadModData('lecture-records'), a = loadModData('activity-participation');
+            const sum = arr => arr.reduce((s, r) => s + (parseFloat(r.hours) || 0), 0);
+            const ht = sum(t), hl = sum(l), ha = sum(a);
+            document.getElementById('mainContent').innerHTML = `<div class="points-header"><h2>⏱️ 学时统计</h2></div><div class="points-summary"><div class="points-summary-item"><span class="label">培训学时</span><span class="value">${ht}</span></div><div class="points-summary-item"><span class="label">讲座学时</span><span class="value">${hl}</span></div><div class="points-summary-item"><span class="label">活动学时</span><span class="value">${ha}</span></div><div class="points-summary-item"><span class="label">合计学时</span><span class="value" style="color:#667eea;">${ht + hl + ha}</span></div></div><div class="points-table-container"><table class="points-table"><thead><tr><th>类别</th><th>记录数</th><th>学时合计</th><th>操作</th></tr></thead><tbody><tr><td>培训记录</td><td>${t.length}</td><td>${ht}</td><td><button class="btn btn-edit" onclick="showModule('training-records')">查看</button></td></tr><tr><td>讲座记录</td><td>${l.length}</td><td>${hl}</td><td><button class="btn btn-edit" onclick="showModule('lecture-records')">查看</button></td></tr><tr><td>活动参与</td><td>${a.length}</td><td>${ha}</td><td><button class="btn btn-edit" onclick="showModule('activity-participation')">查看</button></td></tr></tbody></table></div>`;
+        }
+
         // ==================== 其他模块 ====================
         function showModule(moduleName) { 
             document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active')); 
@@ -2011,6 +2532,18 @@
             else if (moduleName === 'exam-analysis') showExamAnalysisModule();
             else if (moduleName === 'trend-analysis') showTrendAnalysisModule();
             else if (moduleName === 'subject-settings') showSubjectSettingsModule();
+            else if (moduleName === 'seating') showSeatingModule();
+            else if (moduleName === 'activities') renderGenericModule('activities');
+            else if (moduleName === 'finance-overview') showFinanceModule('all');
+            else if (moduleName === 'finance-income') showFinanceModule('income');
+            else if (moduleName === 'finance-expense') showFinanceModule('expense');
+            else if (moduleName === 'homework-list') showHomeworkModule('list');
+            else if (moduleName === 'homework-stats') showHomeworkModule('stats');
+            else if (moduleName === 'discipline-dashboard') showDisciplineDashboard();
+            else if (moduleName === 'discipline-records') renderGenericModule('discipline-records');
+            else if (moduleName === 'risk-home') showRiskHome();
+            else if (moduleName === 'hours-stats') showHoursStats();
+            else if (MODULE_DEFS[moduleName]) renderGenericModule(moduleName);
             else content.innerHTML = `<div style="text-align:center;padding:60px 20px;"><div style="font-size:48px;margin-bottom:20px;">🚧</div><h2>${title}</h2><p style="color:#999;">该功能正在开发中</p></div>`; 
         }
         
