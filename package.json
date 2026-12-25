@@ -5,6 +5,8 @@
   "type": "module",
   "description": "学校管理系统：静态前端 + Cloudflare Pages Functions (D1)",
   "scripts": {
-    "test": "node tests/run.mjs"
+    "test": "node tests/run.mjs",
+    "verify": "node tests/verify-static.mjs",
+    "smoke": "node tests/smoke-dom.mjs"
   }
 }
