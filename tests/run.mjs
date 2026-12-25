@@ -13,6 +13,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 const baseSchema = readFileSync(path.join(here, 'schema-base.sql'), 'utf8');
 const migration = readFileSync(path.join(root, 'migrations', '0001_s1_sessions_and_fixes.sql'), 'utf8');
+const migration0002 = readFileSync(path.join(root, 'migrations', '0002_class_data_versions.sql'), 'utf8');
 
 const tests = [];
 function test(name, fn) {
@@ -23,6 +24,7 @@ function makeEnv() {
   const DB = new LocalD1();
   DB.db.exec(baseSchema);
   DB.db.exec(migration);
+  DB.db.exec(migration0002);
   return { DB, ADMIN_REGISTRATION_KEY: 'test-admin-key-123' };
 }
 
@@ -630,6 +632,107 @@ test('不存在的接口返回统一 404 JSON；未登录 401', async () => {
   assert.equal(r.status, 404);
   assert.equal(r.data.code, 'NOT_FOUND');
   assert.equal(typeof r.data.error, 'string');
+});
+
+// ---------------------------------------------------------------------------
+// S3：class_data 版本化 + 兼容层
+// ---------------------------------------------------------------------------
+
+test('S3 class-data：创建/版本递增/过期写入 409 带 current/不同 key 互不影响', async () => {
+  const s = await setupSchool();
+  const { env, teacherToken, adminToken, stu1, par1 } = s;
+  const base = '/api/class-data';
+
+  let r = await call(env, 'GET', `${base}?className=高一1班`, { token: teacherToken });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.items, {});
+
+  // 新建 schedule (baseVersion 0) → v1
+  r = await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一1班', key: 'schedule', baseVersion: 0, value: { a: 1 } } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.version, 1);
+
+  // 另一个 key 同时新建 → 不受影响
+  r = await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一1班', key: 'finance', baseVersion: 0, value: [{ x: 1 }] } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.version, 1);
+
+  // 同 key 再次 baseVersion 0 → 409 + current
+  r = await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一1班', key: 'schedule', baseVersion: 0, value: { a: 2 } } });
+  assert.equal(r.status, 409);
+  assert.equal(r.data.code, 'VERSION_CONFLICT');
+  assert.deepEqual(r.data.current.value, { a: 1 });
+  assert.equal(r.data.current.version, 1);
+
+  // 正常更新 baseVersion 1 → v2
+  r = await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一1班', key: 'schedule', baseVersion: 1, value: { a: 2 } } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.version, 2);
+
+  // 过期 baseVersion（另一台设备的旧副本）→ 409 + current 为最新
+  r = await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一1班', key: 'schedule', baseVersion: 1, value: { a: 3 } } });
+  assert.equal(r.status, 409);
+  assert.equal(r.data.code, 'VERSION_CONFLICT');
+  assert.equal(r.data.current.version, 2);
+  assert.deepEqual(r.data.current.value, { a: 2 });
+
+  // GET 全部 / keys 过滤
+  r = await call(env, 'GET', `${base}?className=高一1班`, { token: teacherToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.items.schedule.version, 2);
+  assert.deepEqual(r.data.items.finance.value, [{ x: 1 }]);
+  r = await call(env, 'GET', `${base}?className=高一1班&keys=schedule`, { token: teacherToken });
+  assert.deepEqual(Object.keys(r.data.items), ['schedule']);
+
+  // 权限：别班 403；学生/家长 403；admin 可写任意班
+  assert.equal((await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一2班', key: 'schedule', baseVersion: 0, value: 1 } })).status, 403);
+  assert.equal((await call(env, 'GET', `${base}?className=高一1班`, { token: stu1.token })).status, 403);
+  assert.equal((await call(env, 'GET', `${base}?className=高一1班`, { token: par1.token })).status, 403);
+  assert.equal((await call(env, 'PUT', base, { token: adminToken, body: { className: '高一2班', key: 'schedule', baseVersion: 0, value: 1 } })).status, 200);
+
+  // 校验：非法 key / 缺 baseVersion
+  assert.equal((await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一1班', key: 'bad key!', baseVersion: 1, value: 1 } })).status, 400);
+  assert.equal((await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一1班', key: 'schedule', value: 1 } })).status, 400);
+  assert.equal((await call(env, 'PUT', base, { token: teacherToken, body: { className: '高一1班', key: 'schedule', baseVersion: 1 } })).status, 400);
+});
+
+test('S3 兼容层：共享 blob 写入 410；legacy roster 与 class-data 共用同一行并递增版本', async () => {
+  const s = await setupSchool();
+  const { env, teacherToken } = s;
+
+  let r = await call(env, 'POST', '/api/data/points', { token: teacherToken, body: { className: '__sys_class_store__', data: [] } });
+  assert.equal(r.status, 410);
+  assert.equal(r.data.code, 'CLIENT_OUTDATED');
+
+  r = await call(env, 'POST', '/api/data/roster', { token: teacherToken, body: { className: '高一1班', data: [{ studentId: 'R1', name: '张三' }] } });
+  assert.equal(r.status, 200);
+  let g = await call(env, 'GET', '/api/class-data?className=高一1班&keys=roster', { token: teacherToken });
+  assert.equal(g.data.items.roster.version, 1);
+  assert.deepEqual(g.data.items.roster.value, [{ studentId: 'R1', name: '张三' }]);
+
+  r = await call(env, 'PUT', '/api/class-data', { token: teacherToken, body: { className: '高一1班', key: 'roster', baseVersion: 1, value: [{ studentId: 'R2', name: '李四' }] } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.version, 2);
+
+  const legacy = await call(env, 'GET', '/api/data/roster?className=高一1班', { token: teacherToken });
+  assert.equal(legacy.status, 200);
+  assert.deepEqual(legacy.data, [{ studentId: 'R2', name: '李四' }]);
+
+  r = await call(env, 'POST', '/api/data/roster', { token: teacherToken, body: { className: '高一1班', data: [{ studentId: 'R3', name: '王五' }] } });
+  assert.equal(r.status, 200);
+  g = await call(env, 'GET', '/api/class-data?className=高一1班&keys=roster', { token: teacherToken });
+  assert.equal(g.data.items.roster.version, 3);
+
+  // 旧客户端 GET __sys_class_store__：从 class_data 重建
+  await env.DB.prepare("INSERT INTO class_data (class_name, data_key, value_json, version, updated_by) VALUES ('高一1班', 'schedule', '{\"a\":1}', 1, 'x')").run();
+  const legacyStore = await call(env, 'GET', '/api/data/points?className=__sys_class_store__', { token: teacherToken });
+  assert.equal(legacyStore.status, 200);
+  const rec = legacyStore.data.find((x) => x.recKey === 'schedule::高一1班');
+  assert.ok(rec && rec.recValue.a === 1);
+  // 别的班的 key 不出现在本教师的旧格式重建结果里
+  await env.DB.prepare("INSERT INTO class_data (class_name, data_key, value_json, version, updated_by) VALUES ('高一2班', 'schedule', '{\"b\":2}', 1, 'x')").run();
+  const legacyStore2 = await call(env, 'GET', '/api/data/points?className=__sys_class_store__', { token: teacherToken });
+  assert.equal(legacyStore2.data.some((x) => x.recKey === 'schedule::高一2班'), false);
 });
 
 // ---------------------------------------------------------------------------

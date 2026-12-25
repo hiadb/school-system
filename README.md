@@ -14,13 +14,16 @@ assets/js/api.js          apiRequest()：超时、Bearer、401 清会话跳登�
 assets/js/auth.js         getToken/getUser/setSession/clearSession/logout/requireRole（调 /auth/me）
 assets/js/ui.js           escapeHtml/esc、toast（并接管 window.alert）、data-act 事件委托
 assets/js/pages/*.js      七个页面各自的脚本（原内联脚本抽出）
+assets/js/pages/teacher-store.js  教师端云端同步 store（按 key 乐观锁、pending 落盘、冲突对话框）
 assets/vendor/xlsx.full.min.js  SheetJS 0.20.3 本地副本（替换有漏洞的 CDN 0.18.5）
 functions/api/[[path]].js /api/* 唯一入口（路由分发 + 统一错误处理）
 functions/api/_lib/       工具与路由实现（http/crypto/auth/permissions/rate-limit/routes/*）
 migrations/0001_*.sql     S1 数据库迁移（sessions / rate_limits / parent_students / scores.created_at 等）
+migrations/0002_*.sql     S3 数据库迁移（class_data 版本化表 + 存量 rosters/points/__sys_class_store__ 拆分）
 tests/run.mjs             后端本地回归（node:sqlite 模拟 D1，直接调 onRequest）
+tests/migration-0002.test.mjs  单独验证 0002 迁移（含共享 blob 拆分）
 tests/verify-static.mjs   前端静态校验（无内联脚本/事件、CSP、依赖）
-tests/smoke-dom.mjs       jsdom 运行时冒烟（真实页面 + 真实后端；需要 jsdom，见下）
+tests/smoke-dom.mjs       jsdom 运行时冒烟（真实页面 + 真实后端 + 冲突流程；需要 jsdom，见下）
 ```
 
 ## 本地测试
@@ -28,9 +31,10 @@ tests/smoke-dom.mjs       jsdom 运行时冒烟（真实页面 + 真实后端；
 需要 Node.js 22+（使用内置 `node:sqlite`）：
 
 ```
-node tests/run.mjs            # 后端 13 项
-node tests/verify-static.mjs  # 静态校验，零依赖
-node tests/smoke-dom.mjs      # jsdom 冒烟 26 项（可选，需要 npm i jsdom；否则跳过）
+node tests/run.mjs             # 后端 15 项（含 S3 class-data 版本/冲突/兼容层）
+node tests/migration-0002.test.mjs  # 0002 迁移 SQL 校验（blob 拆分）
+node tests/verify-static.mjs   # 静态校验，零依赖
+node tests/smoke-dom.mjs       # jsdom 冒烟 33 项（可选，需要 npm i jsdom；否则跳过）
 ```
 
 ## 上线步骤（S1）
@@ -79,11 +83,30 @@ node tests/smoke-dom.mjs      # jsdom 冒烟 26 项（可选，需要 npm i jsdo
 - **云端同步竞态修复**：`flushCloudStore` 只清除“已随本次快照成功提交且之后未被再次修改”的 pending key。
 - 全站 `API_BASE` 统一为同源 `/api`；失效 `_redirects` 删除；`_routes.json` 限制 Functions 调用范围。
 
+## S3 已完成（数据一致性）
+
+- **`class_data` 版本化表**：按 `(class_name, data_key)` 一行，带 `version`（乐观锁）、`updated_by`、`updated_at`。
+- **新接口 `/api/class-data`**：
+  - `GET ?className=X[&keys=a,b]` → `{ success, items: { key: { value, version, updatedAt } } }`（教师仅任教班级）
+  - `PUT { className, key, baseVersion, value }`：`baseVersion=0` 新建，`>0` 仅当 `version` 相等时更新（单条 SQL 原子完成）；
+    不匹配返回 `409 VERSION_CONFLICT` + `current`（最新值与版本），供客户端弹窗让用户选择。
+- **存量迁移（0002）**：`rosters` → `class_data('roster')`、`points_records` → `class_data('points')`，
+  `__sys_class_store__` 共享 blob 按最后一个 `::` 拆成各班各 key（`schedule` / `committee` / `seating` / `finance` / `mod::<模块>`）。
+- **教师端 store 重写（`assets/js/pages/teacher-store.js`）**：
+  - `cloudSet(key, value)` 只把该 key 标为 pending（带 `baseVersion`），`flushCloudStore` 逐个 **PUT 单 key**，不再整包覆盖；
+  - pending 队列持久化到 localStorage（`classdata_pending_v1`），刷新/断网/重连后自动续传；
+  - 409 冲突弹出对话框：**使用云端版本**（写回本地缓存并刷新）或 **用我的覆盖云端**（以最新 version 为基准重试）；
+  - 提交期间的新改动按内容对比，不会被误清；
+  - 花名册 / 积分明细也走同一版本化 store（key 为 `roster::<班级>`、`points::<班级>`）。
+- **旧接口兼容层**：`/api/data/roster|points` 的 GET 继续可读（读 `class_data`；`__sys_class_store__` 从 `class_data` 重建）；
+  legacy POST 对 roster/points 仍可用（version+1）；对 `__sys_class_store__` 的整包 POST 返回 `410 CLIENT_OUTDATED`，防止旧缓存页面覆盖新数据。
+- **D1 迁移 0002（控制台逐条执行 4 条）**：`CREATE TABLE class_data` → roster 迁移 → points 迁移 → 拆分共享 blob（完整 SQL 见 `migrations/0002_class_data_versions.sql`）。
+  先执行迁移再上传代码；迁移只新增表/读取旧表，对 S2 线上代码无影响。
+
 ## 已知遗留（后续阶段）
 
 - **全量 innerHTML 转义**：`esc()` 已全局可用、CSP 已挡住内联脚本与事件，但 131 处模板插值尚未逐个套 `esc()`（下一步做）。
 - 教师端/管理端的 fetch 调用尚未统一改用 `apiRequest()`（公共层已就绪）；各页仍保留原生 `fetch` + 自己的错误处理。
 - 教师端 226KB 单文件拆分（S4）、`style-src` 中内联样式的进一步收敛。
-- S3 数据一致性：`__sys_class_store__` 共享 blob 拆成按班 `class_data(class_id, key, version)` + 乐观锁。
 - 学生身份打通：花名册里的前端生成学号（`scores.student_id`）与账号 `students.student_id` 尚未关联。
 - 通知公告、审计日志、批量导入、修改密码/找回 UI、响应式、Playwright 冒烟、备份与合规材料。

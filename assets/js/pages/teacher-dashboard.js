@@ -168,112 +168,7 @@
         function encryptData(d) { return JSON.stringify(d); }
         function decryptData(e) { try { return JSON.parse(e); } catch { return null; } }
 
-        // ==================== 班级数据云端同步（修复 localStorage 单点风险） ====================
-        // 后端仅开放 /data/roster 与 /data/points 两个白名单 key，且 /data/points 是按 className
-        // 存取数组的通用接口。这里使用一个保留 className 作为“系统数据区”，把课表、班委数据
-        // 存到服务端；localStorage 降级为离线缓存，云端数据优先，并自动迁移历史本地数据。
-        const CLOUD_STORE_CLASS = '__sys_class_store__';
-        let cloudStoreCache = [];
-        const cloudPending = new Map();
-        let cloudFlushTimer = null;
-        let cloudFlushing = false;
-        let cloudRetryCount = 0;
-        const CLOUD_MAX_RETRY = 3;
-
-        function cloudFetch(url, options) {
-            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
-            const opts = Object.assign({}, options, ctrl ? { signal: ctrl.signal } : {});
-            return fetch(url, opts).finally(() => { if (timer) clearTimeout(timer); });
-        }
-        function cloudAuthHeaders() { return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken() }; }
-        function cloudUpsert(arr, key, value) {
-            const rec = { recKey: key, recValue: value, updatedAt: new Date().toISOString() };
-            const i = arr.findIndex(x => x && x.recKey === key);
-            if (i >= 0) arr[i] = rec; else arr.push(rec);
-        }
-        async function loadCloudStore() {
-            try {
-                const r = await cloudFetch(API_BASE + `/data/points?className=${encodeURIComponent(CLOUD_STORE_CLASS)}`, { headers: { 'Authorization': 'Bearer ' + getToken() } });
-                const d = r.ok ? await r.json() : [];
-                cloudStoreCache = Array.isArray(d) ? d : [];
-            } catch (e) {
-                console.error('加载云端系统数据失败:', e);
-                cloudStoreCache = [];
-            }
-            cloudPending.forEach((v, k) => cloudUpsert(cloudStoreCache, k, v));
-            return cloudStoreCache;
-        }
-        function cloudGet(key) {
-            if (cloudPending.has(key)) return cloudPending.get(key);
-            const rec = cloudStoreCache.find(x => x && x.recKey === key);
-            return rec ? rec.recValue : null;
-        }
-        function cloudSet(key, value) {
-            cloudPending.set(key, value);
-            cloudUpsert(cloudStoreCache, key, value);
-            cloudRetryCount = 0;
-            clearTimeout(cloudFlushTimer);
-            cloudFlushTimer = setTimeout(flushCloudStore, 400);
-        }
-        async function flushCloudStore() {
-            if (cloudFlushing || cloudPending.size === 0) return;
-            cloudFlushing = true;
-            try {
-                const snapshot = JSON.parse(JSON.stringify(cloudStoreCache));
-                // 记录本次提交时各 pending key 的内容，成功后只清掉“未被再次修改”的 key
-                const sentPending = new Map();
-                cloudPending.forEach((v, k) => sentPending.set(k, JSON.stringify(v)));
-                const r = await cloudFetch(API_BASE + '/data/points', {
-                    method: 'POST',
-                    headers: cloudAuthHeaders(),
-                    body: JSON.stringify({ className: CLOUD_STORE_CLASS, data: snapshot })
-                });
-                if (!r.ok) throw new Error('HTTP ' + r.status);
-                sentPending.forEach((sentJson, k) => {
-                    if (cloudPending.has(k) && JSON.stringify(cloudPending.get(k)) === sentJson) cloudPending.delete(k);
-                });
-                cloudRetryCount = 0;
-                console.log('班级数据已同步到云端');
-            } catch (e) {
-                cloudRetryCount++;
-                console.error('云端同步失败（第' + cloudRetryCount + '次）:', e);
-                if (cloudRetryCount >= CLOUD_MAX_RETRY) {
-                    showToast('云端同步暂不可用，数据已保存在本机，稍后可重试', '#f44336');
-                }
-            } finally {
-                cloudFlushing = false;
-                if (cloudPending.size > 0 && cloudRetryCount < CLOUD_MAX_RETRY) {
-                    clearTimeout(cloudFlushTimer);
-                    cloudFlushTimer = setTimeout(flushCloudStore, 800 * cloudRetryCount);
-                }
-            }
-        }
-        async function syncClassDataFromCloud(className) {
-            if (!className) return;
-            await loadCloudStore();
-            const ck = 'committee::' + className;
-            const sk = 'schedule::' + className;
-            const cloudCommittee = cloudGet(ck);
-            const localCommitteeKey = 'committee_roster_encrypted_' + className;
-            const localCommitteeRaw = localStorage.getItem(localCommitteeKey);
-            if (cloudCommittee !== null) {
-                localStorage.setItem(localCommitteeKey, encryptData(cloudCommittee));
-            } else if (localCommitteeRaw) {
-                const d = decryptData(localCommitteeRaw);
-                if (d && Array.isArray(d)) cloudSet(ck, d);
-            }
-            const cloudSchedule = cloudGet(sk);
-            const localScheduleKey = 'all_schedules_' + className;
-            const localScheduleRaw = localStorage.getItem(localScheduleKey);
-            if (cloudSchedule !== null) {
-                localStorage.setItem(localScheduleKey, JSON.stringify(cloudSchedule));
-            } else if (localScheduleRaw) {
-                try { const d = JSON.parse(localScheduleRaw); if (d && typeof d === 'object' && !Array.isArray(d)) cloudSet(sk, d); } catch (e) {}
-            }
-            if (cloudPending.size > 0) await flushCloudStore();
-        }
-        function persistAllSchedules() {
+                function persistAllSchedules() {
             if (!currentClass) return;
             window.localStorage.setItem('all_schedules_' + currentClass, JSON.stringify(allSchedules));
             cloudSet('schedule::' + currentClass, allSchedules);
@@ -309,33 +204,22 @@
         function addMinutes(t, m) { const [h, mi] = t.split(':').map(Number); const total = h * 60 + mi + m; return String(Math.floor(total / 60) % 24).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0'); }
         
         // ==================== 学生花名册模块 ====================
-        async function loadRosterStudents() { 
+        async function loadRosterStudents() {
             try {
-                const t = getToken();
-                const r = await fetch(API_BASE + `/data/roster?className=${encodeURIComponent(currentClass)}`, { headers: { 'Authorization': 'Bearer ' + t } });
-                if (r.ok) {
-                    const d = await r.json();
-                    rosterStudents = (d && Array.isArray(d)) ? d : []; 
-                } else {
-                    rosterStudents = [];
-                }
+                if (!storeState.loadedClasses.has(currentClass)) await cloudLoadClass(currentClass);
+                const v = cloudGet('roster::' + currentClass);
+                rosterStudents = Array.isArray(v) ? v : [];
             } catch (e) {
                 console.error('加载花名册失败:', e);
                 rosterStudents = [];
             }
-            filteredRosterStudents = [...rosterStudents]; 
+            filteredRosterStudents = [...rosterStudents];
         }
-        async function saveRosterStudents() { 
-            try {
-                const t = getToken();
-                await fetch(API_BASE + '/data/roster', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + t },
-                    body: JSON.stringify({ className: currentClass, data: rosterStudents })
-                });
-            } catch (e) {
-                console.error('保存花名册失败:', e);
-            }
+        async function saveRosterStudents() {
+            if (!currentClass) return;
+            cloudSet('roster::' + currentClass, rosterStudents);
+            persistStorePending();
+            await flushCloudStore();
         }
         function applyFilters() { filteredRosterStudents = rosterStudents.filter(s => Object.entries(activeFilters).every(([k, v]) => { if (!v) return true; return (s[k] || '').toString().includes(v); })); }
         function showFilterDropdown(k, e) { e.stopPropagation(); document.querySelectorAll('.filter-dropdown').forEach(x => x.remove()); const rect = e.target.getBoundingClientRect(); const d = document.createElement('div'); d.className = 'filter-dropdown'; d.style.cssText = `position:fixed;top:${rect.bottom+5}px;left:${rect.left}px;z-index:1000;`; const vals = [...new Set(rosterStudents.map(s => s[k] || '').filter(v => v))]; let h = `<input type="text" placeholder="搜索..." data-act="filterDropdownOptions" data-a="${esc(JSON.stringify(['@this', `${k}`]))}"><label><input type="checkbox" ${!activeFilters[k]?'checked':''} data-act="clearFilter" data-a="${esc(JSON.stringify([`${k}`]))}"> 全部</label>`; vals.forEach(v => h += `<label><input type="checkbox" value="${v}" ${activeFilters[k]===v?'checked':''} data-act="setFilter" data-a="${esc(JSON.stringify([`${k}`, `${v}`, '@this.checked']))}"> ${v}</label>`); d.innerHTML = h; document.body.appendChild(d); setTimeout(() => document.addEventListener('click', function close(e) { if (!d.contains(e.target)) { d.remove(); document.removeEventListener('click', close); } }), 10); }
@@ -565,34 +449,24 @@
         function importCommitteeRoster() { const i = document.createElement('input'); i.type = 'file'; i.accept = '.xlsx,.xls'; i.onchange = function(e) { const f = e.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = function(e) { try { const d = new Uint8Array(e.target.result); const wb = XLSX.read(d, { type: 'array' }); const ws = wb.Sheets[wb.SheetNames[0]]; const jd = XLSX.utils.sheet_to_json(ws); committeeRosterData = jd.map(row => ({ studentId: row['学号'] || '', studentName: row['姓名'] || '', position: row['职务'] || '', alias: row['职务别名'] || '', duty: row['工作内容'] || '', points: parseInt(row['积分']) || 0 })); saveCommitteeRosterData(); showDutyModule(); alert('导入成功！'); } catch (err) { alert('文件解析失败：' + err.message); } }; r.readAsArrayBuffer(f); }; i.click(); }
         
         // ==================== 积分明细与清单 ====================
-        async function loadPointsDetailsData() { 
+        async function loadPointsDetailsData() {
             try {
-                const t = getToken();
-                const r = await fetch(API_BASE + `/data/points?className=${encodeURIComponent(currentClass)}`, { headers: { 'Authorization': 'Bearer ' + t } });
-                if (r.ok) {
-                    const d = await r.json();
-                    pointsDetailsData = (d && Array.isArray(d)) ? d : []; 
-                } else {
-                    pointsDetailsData = [];
-                }
+                if (!storeState.loadedClasses.has(currentClass)) await cloudLoadClass(currentClass);
+                const v = cloudGet('points::' + currentClass);
+                pointsDetailsData = Array.isArray(v) ? v : [];
             } catch (e) {
                 console.error('加载积分失败:', e);
                 pointsDetailsData = [];
             }
         }
-        async function savePointsDetailsData() { 
-            try {
-                const t = getToken();
-                await fetch(API_BASE + '/data/points', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + t },
-                    body: JSON.stringify({ className: currentClass, data: pointsDetailsData })
-                });
-            } catch (e) {
-                console.error('保存积分失败:', e);
-            }
+        async function savePointsDetailsData() {
+            if (!currentClass) return;
+            cloudSet('points::' + currentClass, pointsDetailsData);
+            persistStorePending();
+            await flushCloudStore();
         }
         // 积分明细模块（带多选筛选功能）
+        
         function showPointsDetailsModule() {
             loadPointsDetailsData();
             const c = document.getElementById('mainContent');

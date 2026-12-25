@@ -17,6 +17,7 @@ const { onRequest } = await import(pathToFileURL(path.join(root, 'functions/api/
 const DB = new LocalD1();
 DB.db.exec(await readFile(path.join(root, 'tests/schema-base.sql'), 'utf8'));
 DB.db.exec(await readFile(path.join(root, 'migrations/0001_s1_sessions_and_fixes.sql'), 'utf8'));
+DB.db.exec(await readFile(path.join(root, 'migrations/0002_class_data_versions.sql'), 'utf8'));
 DB.db.exec(`
   INSERT INTO grades (grade_id, grade_name) VALUES ('g1', '高一');
   INSERT INTO classes (class_id, grade_id, class_name) VALUES ('g1_1', 'g1', '1班');
@@ -266,6 +267,49 @@ function check(name, cond, extra) {
   await waitFor(() => !window.localStorage.getItem('token'), 2000);
   check('teacher-dashboard 无效 token 时清空会话', !window.localStorage.getItem('token'));
   check('teacher-dashboard(无效 token) 无脚本错误', errors.length === 0, errors.join(' | ').slice(0, 300));
+  window.close();
+}
+
+// 4.9 S3 同步与冲突：另一台设备先写 → 当前页 baseVersion 过期 → 409 → 弹窗选择
+{
+  const { window, document, errors } = await openPage('/teacher-dashboard.html', teacherToken, {});
+  await waitFor(() => document.getElementById('classSelect').value === '高一1班', 4000);
+  await sleep(400);
+
+  // (a) 另一设备写入 finance v1；当前页缓存里没有 finance（baseVersion=0）→ 写入冲突 → 选“使用云端版本”
+  const other = await api('PUT', '/api/class-data', { token: teacherToken, body: { className: '高一1班', key: 'finance', baseVersion: 0, value: [{ amount: 999 }] } });
+  check('S3 另一设备写入 finance 成功(v1)', other.status === 200 && other.data.version === 1, JSON.stringify(other.data));
+
+  window.cloudSet('finance::高一1班', [{ amount: 1 }]);
+  const flushP1 = window.flushCloudStore();
+  await waitFor(() => !!document.querySelector('[data-choice="theirs"]'), 3000);
+  const theirsBtn = document.querySelector('[data-choice="theirs"]');
+  check('S3 finance 冲突弹窗出现', !!theirsBtn);
+  if (theirsBtn) theirsBtn.click();
+  await flushP1;
+  await sleep(200);
+  check('S3 选择云端版本后本地缓存=云端值', JSON.stringify(window.cloudGet('finance::高一1班')) === JSON.stringify([{ amount: 999 }]), JSON.stringify(window.cloudGet('finance::高一1班')));
+
+  // (b) 另一设备写入 seating v1；当前页写 → 冲突 → 选“用我的覆盖云端” → 重试成功 v2
+  const other2 = await api('PUT', '/api/class-data', { token: teacherToken, body: { className: '高一1班', key: 'seating', baseVersion: 0, value: { rows: 9 } } });
+  check('S3 另一设备写入 seating 成功(v1)', other2.status === 200 && other2.data.version === 1, JSON.stringify(other2.data));
+
+  window.cloudSet('seating::高一1班', { rows: 4 });
+  const flushP2 = window.flushCloudStore();
+  await waitFor(() => !!document.querySelector('[data-choice="mine"]'), 3000);
+  const mineBtn = document.querySelector('[data-choice="mine"]');
+  check('S3 seating 冲突弹窗出现', !!mineBtn);
+  if (mineBtn) mineBtn.click();
+  await flushP2;
+  await sleep(250);
+  await window.flushCloudStore(); // 触发以新 baseVersion 的重试
+  await sleep(300);
+  const final = await api('GET', '/api/class-data?className=' + encodeURIComponent('高一1班') + '&keys=seating', { token: teacherToken });
+  const seatItem = final.data && final.data.items && final.data.items.seating;
+  check('S3 选择“用我的覆盖”后云端为我的值且版本升到 2', !!seatItem && seatItem.version === 2 && seatItem.value.rows === 4, JSON.stringify(final.data));
+
+  // (c) 不同 key 互不影响：pending 里只剩提交成功的（seating 已清）
+  check('S3 冲突流程无脚本错误', errors.length === 0, errors.join(' | ').slice(0, 300));
   window.close();
 }
 
