@@ -34,6 +34,22 @@ for (const f of htmlFiles) {
     bad(f + ' loads external resource: ' + e);
   }
   if (!t.includes('/assets/css/base.css')) bad(f + ' missing base.css link');
+
+  // 静态 data-a 必须是合法 JSON（浏览器会先 HTML 解码再 JSON.parse）
+  const dataA = [...t.matchAll(/data-act="([^"]*)"\s+data-a='([^']*)'/g)];
+  for (const m of dataA) {
+    const decoded = m[2]
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    try {
+      JSON.parse(decoded);
+    } catch (e) {
+      bad(f + ' invalid data-a JSON: ' + m[1] + ' :: ' + decoded);
+    }
+  }
 }
 
 console.log('\n== JS 检查（排除 vendor）==');

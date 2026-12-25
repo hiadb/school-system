@@ -4,12 +4,25 @@
 import { ApiError, fail } from './_lib/http.js';
 import { handleAuth } from './_lib/routes/auth.js';
 import { handleAdmin } from './_lib/routes/admin.js';
+import { handleMe } from './_lib/routes/me.js';
 import { handleStudents } from './_lib/routes/students.js';
 import { handleExams } from './_lib/routes/exams.js';
 import { handleClassData } from './_lib/routes/classdata.js';
+import { handleRoster } from './_lib/routes/roster.js';
+import { handleNotices } from './_lib/routes/notices.js';
 import { handleData } from './_lib/routes/data.js';
 
-const HANDLERS = [handleAuth, handleAdmin, handleStudents, handleExams, handleClassData, handleData];
+const HANDLERS = [
+  handleAuth,
+  handleAdmin,
+  handleMe,
+  handleStudents,
+  handleExams,
+  handleClassData,
+  handleRoster,
+  handleNotices,
+  handleData,
+];
 
 export async function onRequest(context) {
   const { request, env } = context;

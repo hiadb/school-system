@@ -293,11 +293,12 @@
             <div style="font-size: 48px;">🏠</div>
         </div>
         
-        <div class="nav-tabs">
-            <button class="nav-tab active" data-act="showTab" data-a='[&quot;children&quot;]'>👨‍🎓 我的孩子</button>
-            <button class="nav-tab" data-act="showTab" data-a='[&quot;bind&quot;]'>🔗 绑定学生</button>
+        <div class="nav-tabs" style="flex-wrap:wrap;">
+            <button class="nav-tab active" data-tab="children" data-act="showTab" data-a='["children"]'>👨‍🎓 我的孩子</button>
+            <button class="nav-tab" data-tab="bind" data-act="showTab" data-a='["bind"]'>🔗 绑定学生</button>
+            <button class="nav-tab" data-tab="notices" data-act="showTab" data-a='["notices"]'>📢 通知公告<span id="noticeBadge" style="display:none;background:#f44336;color:#fff;border-radius:10px;padding:0 6px;font-size:12px;margin-left:4px;"></span></button>
         </div>
-        
+
         <div class="content">
             <!-- 孩子列表标签页 -->
             <div id="childrenTab">
@@ -309,15 +310,16 @@
                         <p style="margin-top: 10px;">请在"绑定学生"标签页中添加</p>
                     </div>
                 </div>
+                <div id="childDetail" style="margin-top: 20px;"></div>
             </div>
-            
+
             <!-- 绑定学生标签页 -->
             <div id="bindTab" style="display: none;">
                 <h2 style="margin-bottom: 20px;">🔗 绑定学生</h2>
                 <form id="bindForm">
                     <div class="form-group">
-                        <label>学生ID</label>
-                        <input type="text" id="studentId" placeholder="请输入学生ID" required>
+                        <label>学生学号</label>
+                        <input type="text" id="studentNo" placeholder="请输入学生学号（可向班主任或孩子确认）" required>
                     </div>
                     <div class="form-group">
                         <label>学生姓名</label>
@@ -326,8 +328,14 @@
                     <button type="submit" class="btn-submit">绑定学生</button>
                 </form>
                 <p style="margin-top: 20px; color: #666; font-size: 14px;">
-                    💡 提示：学生ID 与姓名需与学校登记的一致；如果该学生已被其他家长绑定，请联系管理员处理。
+                    💡 提示：学号与姓名需与学校花名册一致；如果该学生已被其他家长绑定，请联系班主任或管理员处理。
                 </p>
+            </div>
+
+            <!-- 通知公告标签页 -->
+            <div id="noticesTab" style="display: none;">
+                <h2 style="margin-bottom: 20px;">📢 通知公告</h2>
+                <div id="noticesBox"><p style="color:#999;">加载中...</p></div>
             </div>
         </div>
     </div>

@@ -257,11 +257,16 @@
             </div>
         </div>
         
-        <div class="nav-tabs">
-            <button class="nav-tab active" data-act="showTab" data-a='[&quot;scores&quot;]'>📊 我的成绩</button>
-            <button class="nav-tab" data-act="showTab" data-a='[&quot;info&quot;]'>👤 个人信息</button>
+        <div id="linkBanner" style="display:none;background:#fff3e0;border:1px solid #ffb74d;color:#e65100;padding:14px 18px;border-radius:8px;margin-bottom:20px;"></div>
+
+        <div class="nav-tabs" style="flex-wrap:wrap;">
+            <button class="nav-tab active" data-tab="scores" data-act="showTab" data-a='["scores"]'>📊 我的成绩</button>
+            <button class="nav-tab" data-tab="schedule" data-act="showTab" data-a='["schedule"]'>📅 我的课表</button>
+            <button class="nav-tab" data-tab="points" data-act="showTab" data-a='["points"]'>⭐ 我的积分</button>
+            <button class="nav-tab" data-tab="notices" data-act="showTab" data-a='["notices"]'>📢 通知公告<span id="noticeBadge" style="display:none;background:#f44336;color:#fff;border-radius:10px;padding:0 6px;font-size:12px;margin-left:4px;"></span></button>
+            <button class="nav-tab" data-tab="info" data-act="showTab" data-a='["info"]'>👤 个人信息</button>
         </div>
-        
+
         <div class="content">
             <!-- 成绩标签页 -->
             <div id="scoresTab">
@@ -271,7 +276,7 @@
                         <tr>
                             <th>科目</th>
                             <th>分数</th>
-                            <th>考试类型</th>
+                            <th>考试</th>
                             <th>日期</th>
                         </tr>
                     </thead>
@@ -285,7 +290,26 @@
                     </tbody>
                 </table>
             </div>
-            
+
+            <!-- 课表标签页 -->
+            <div id="scheduleTab" style="display: none;">
+                <h2 style="margin-bottom: 20px;">📅 我的课表</h2>
+                <div id="scheduleBox"><p style="color:#999;">加载中...</p></div>
+            </div>
+
+            <!-- 积分标签页 -->
+            <div id="pointsTab" style="display: none;">
+                <h2 style="margin-bottom: 20px;">⭐ 我的积分</h2>
+                <div class="info-card" style="margin-bottom:16px;">总积分：<b id="pointsTotal">-</b>（<span id="pointsCount">0</span> 条记录）</div>
+                <div id="pointsBox"><p style="color:#999;">加载中...</p></div>
+            </div>
+
+            <!-- 通知公告标签页 -->
+            <div id="noticesTab" style="display: none;">
+                <h2 style="margin-bottom: 20px;">📢 通知公告</h2>
+                <div id="noticesBox"><p style="color:#999;">加载中...</p></div>
+            </div>
+
             <!-- 个人信息标签页 -->
             <div id="infoTab" style="display: none;">
                 <h2 style="margin-bottom: 20px;">👤 个人信息</h2>
@@ -293,6 +317,10 @@
                     <div class="info-row">
                         <span class="info-label">姓名</span>
                         <span class="info-value" id="infoName">-</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">学号</span>
+                        <span class="info-value" id="infoStudentNo">-</span>
                     </div>
                     <div class="info-row">
                         <span class="info-label">用户名</span>
@@ -303,8 +331,12 @@
                         <span class="info-value" id="infoClass">未分班</span>
                     </div>
                     <div class="info-row">
-                        <span class="info-label">入学时间</span>
-                        <span class="info-value" id="infoEnrollment">-</span>
+                        <span class="info-label">座位</span>
+                        <span class="info-value" id="infoSeat">未安排</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">班委职务</span>
+                        <span class="info-value" id="infoCommittee">无</span>
                     </div>
                     <div class="info-row">
                         <span class="info-label">邮箱</span>

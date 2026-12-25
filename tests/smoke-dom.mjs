@@ -18,6 +18,8 @@ const DB = new LocalD1();
 DB.db.exec(await readFile(path.join(root, 'tests/schema-base.sql'), 'utf8'));
 DB.db.exec(await readFile(path.join(root, 'migrations/0001_s1_sessions_and_fixes.sql'), 'utf8'));
 DB.db.exec(await readFile(path.join(root, 'migrations/0002_class_data_versions.sql'), 'utf8'));
+DB.db.exec(await readFile(path.join(root, 'migrations/0003_student_profiles.sql'), 'utf8'));
+DB.db.exec(await readFile(path.join(root, 'migrations/0004_notices.sql'), 'utf8'));
 DB.db.exec(`
   INSERT INTO grades (grade_id, grade_name) VALUES ('g1', '高一');
   INSERT INTO classes (class_id, grade_id, class_name) VALUES ('g1_1', 'g1', '1班');
@@ -56,16 +58,28 @@ const stuReg = await api('POST', '/api/auth/register', { ip: '10.1.1.3', body: {
 if (stuReg.status !== 200) throw new Error('student register failed');
 const studentToken = stuReg.data.token;
 const studentId = stuReg.data.user.userId;
+const studentNo = stuReg.data.user.studentNo;
+if (!studentNo) throw new Error('student register did not return studentNo');
 
 const parReg = await api('POST', '/api/auth/register', { ip: '10.1.1.4', body: { username: 'par1', password: 'password123', realName: '张父', role: 'parent', inviteCode: 'P1CODE0001' } });
 if (parReg.status !== 200) throw new Error('parent register failed');
 const parentToken = parReg.data.token;
-const bind = await api('POST', '/api/parents/bind-student', { token: parentToken, body: { studentId, studentName: '张三' } });
+const bind = await api('POST', '/api/parents/bind-student', { token: parentToken, body: { studentNo, studentName: '张三' } });
 if (bind.status !== 200) throw new Error('bind failed ' + JSON.stringify(bind.data));
 
-// 给教师班级准备一点数据
-await api('POST', '/api/data/roster', { token: teacherToken, body: { className: '高一1班', data: [{ studentId: '010101', name: '张三' }, { studentId: '010102', name: '李四' }] } });
-await api('POST', '/api/scores/batch', { token: teacherToken, body: { className: '高一1班', examName: '期中考试', scoresData: [{ studentId: '010101', studentName: '张三', subject: '语文', score: 88 }] } });
+// 给教师班级准备一点数据（身份桥打通后：学号 = studentNo）
+const r1 = await api('POST', '/api/data/roster', { token: teacherToken, body: { className: '高一1班', data: [{ studentId: studentNo, name: '张三' }, { studentId: '010102', name: '李四' }] } });
+if (r1.status !== 200) throw new Error('seed roster failed ' + JSON.stringify(r1.data));
+await api('POST', '/api/scores/batch', { token: teacherToken, body: { className: '高一1班', examName: '期中考试', scoresData: [{ studentId: studentNo, studentName: '张三', subject: '语文', score: 88 }] } });
+const p1 = await api('PUT', '/api/class-data', { token: teacherToken, body: { className: '高一1班', key: 'schedule', baseVersion: 0, value: { 我的课表: { periodTimes: [{ period: 1, startTime: '08:00', endTime: '08:45', timeSlot: '早上' }], courses: [{ day: 1, period: 1, courseName: '语文', className: '王老师' }] } } } });
+if (p1.status !== 200) throw new Error('seed schedule failed ' + JSON.stringify(p1.data));
+const p2 = await api('PUT', '/api/class-data', { token: teacherToken, body: { className: '高一1班', key: 'points', baseVersion: 0, value: [{ studentId: studentNo, studentName: '张三', date: '2026-12-01', points: 3, reason: '值日' }] } });
+if (p2.status !== 200) throw new Error('seed points failed ' + JSON.stringify(p2.data));
+const p3 = await api('PUT', '/api/class-data', { token: teacherToken, body: { className: '高一1班', key: 'seating', baseVersion: 0, value: { rows: 6, cols: 7, seats: { '1-1': studentNo } } } });
+if (p3.status !== 200) throw new Error('seed seating failed ' + JSON.stringify(p3.data));
+// 教师发布本班通知（学生/家长端应能看到）
+const n1 = await api('POST', '/api/notices', { token: teacherToken, body: { title: '周五家长会', body: '请家长参加', audienceType: 'class', audienceValue: '高一1班' } });
+if (n1.status !== 200) throw new Error('seed notice failed ' + JSON.stringify(n1.data));
 
 // ---------- 2. 本地静态服务器 ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.sql': 'text/plain', '.md': 'text/plain' };
@@ -194,10 +208,46 @@ function check(name, cond, extra) {
   if (examNav) examNav.click();
   await sleep(400);
   check('teacher-dashboard 点击导航打开考试列表', document.getElementById('mainContent').innerHTML.includes('期中考试'));
-  // 花名册
-  if (navItems[0]) navItems[0].click();
+  // 花名册（注意：侧栏最前面新增了「通知公告」，不能用 navItems[0]）
+  const rosterNav = navItems.find((el) => (el.getAttribute('data-a') || '').includes('roster'));
+  if (rosterNav) rosterNav.click();
   await sleep(300);
-  check('teacher-dashboard 花名册渲染学生', document.getElementById('mainContent').innerHTML.includes('010101'));
+  check('teacher-dashboard 花名册渲染学生', document.getElementById('mainContent').innerHTML.includes(studentNo) && document.getElementById('mainContent').innerHTML.includes('李四'));
+  // 花名册「账号绑定」面板：显示已绑定账号（stu1）
+  const bindBtn = document.querySelector('[data-act="openRosterBindingPanel"]');
+  if (bindBtn) bindBtn.click();
+  await waitFor(() => document.body.textContent.includes('花名册账号绑定'), 3000);
+  check('teacher-dashboard 账号绑定面板显示已绑定账号', document.body.textContent.includes('花名册账号绑定') && document.body.textContent.includes('已绑定') && document.body.textContent.includes('stu1'), document.body.textContent.slice(0, 140));
+  const closeBindBtn = [...document.querySelectorAll('button')].find((b) => b.textContent === '关闭');
+  if (closeBindBtn) closeBindBtn.click();
+  await sleep(100);
+  // 通知公告模块：收件箱有 setup 发布的本班通知；发布一条新通知出现在「我发布的」
+  const noticesNav = [...document.querySelectorAll('.nav-item[data-act="showModule"]')].find((el) => (el.getAttribute('data-a') || '').includes('notices'));
+  if (noticesNav) noticesNav.click();
+  await waitFor(() => document.body.textContent.includes('发布本班通知'), 3000);
+  check('teacher-dashboard 打开通知公告模块', document.body.textContent.includes('发布本班通知'));
+  await waitFor(() => (document.getElementById('teacherInboxNotices') || {}).textContent && document.getElementById('teacherInboxNotices').textContent.includes('周五家长会'), 3000);
+  check('teacher-dashboard 收件箱显示本班通知', (document.getElementById('teacherInboxNotices') || {}).textContent.includes('周五家长会'));
+  document.getElementById('noticeTitle').value = '作业通知';
+  document.getElementById('noticeBody').value = '今晚数学两张卷子';
+  document.querySelector('[data-act="publishTeacherNotice"]').click();
+  await waitFor(() => (document.getElementById('teacherSentNotices') || {}).textContent && document.getElementById('teacherSentNotices').textContent.includes('作业通知'), 4000);
+  check('teacher-dashboard 发布本班通知并出现在我发布的', (document.getElementById('teacherSentNotices') || {}).textContent.includes('作业通知'));
+  // 再切回花名册，验证折叠菜单
+  if (rosterNav) rosterNav.click();
+  await sleep(200);
+  // 折叠菜单（静态 data-act="toggleGroup" data-a='["@this"]'，曾因 JSON 用了单引号导致点击无反应）
+  const closedHeader = [...document.querySelectorAll('.nav-group-header[data-act="toggleGroup"]')].find((h) => !h.nextElementSibling.classList.contains('open'));
+  if (closedHeader) {
+    closedHeader.click();
+    const opened = closedHeader.nextElementSibling.classList.contains('open');
+    closedHeader.click();
+    const closedAgain = !closedHeader.nextElementSibling.classList.contains('open');
+    check('teacher-dashboard 点击折叠菜单可展开', opened);
+    check('teacher-dashboard 再次点击可收起', closedAgain);
+  } else {
+    check('teacher-dashboard 找到可点击的折叠菜单', false, 'no closed nav-group-header');
+  }
   check('teacher-dashboard 无脚本错误', errors.length === 0, errors.join(' | ').slice(0, 400));
   window.close();
 }
@@ -221,6 +271,17 @@ function check(name, cond, extra) {
   if (inviteTab) inviteTab.click();
   await sleep(500);
   check('admin-dashboard 邀请码页出现学生邀请码', document.getElementById('studentInviteList').innerHTML.includes('S1CODE0001'));
+  // 通知公告：列表含已有通知（教师发的），并可发布全校通知
+  const noticesTabBtn = [...document.querySelectorAll('[data-act="showTab"]')].find((el) => (el.getAttribute('data-a') || '').includes('notices'));
+  if (noticesTabBtn) noticesTabBtn.click();
+  await sleep(500);
+  check('admin-dashboard 通知公告页展示已有通知', document.getElementById('adminNoticeList').textContent.includes('周五家长会') || document.getElementById('adminNoticeList').textContent.includes('作业通知'), document.getElementById('adminNoticeList').textContent.slice(0, 140));
+  document.getElementById('adminNoticeTitle').value = '全校通知';
+  document.getElementById('adminNoticeBody').value = '明天放假一天';
+  document.getElementById('adminNoticeAudience').value = 'all';
+  document.querySelector('[data-act="publishAdminNotice"]').click();
+  await waitFor(() => document.getElementById('adminNoticeList').textContent.includes('全校通知'), 4000);
+  check('admin-dashboard 发布全校通知并出现在列表', document.getElementById('adminNoticeList').textContent.includes('全校通知'));
   check('admin-dashboard 无脚本错误', errors.length === 0, errors.join(' | ').slice(0, 400));
   window.close();
 }
@@ -230,11 +291,30 @@ function check(name, cond, extra) {
   const { window, document, errors } = await openPage('/student-dashboard.html', studentToken, {});
   const ok = await waitFor(() => document.getElementById('welcomeName').textContent === '张三', 3000);
   check('student-dashboard 加载个人信息', ok, 'welcomeName=' + document.getElementById('welcomeName').textContent);
-  const okInfo = await waitFor(() => document.getElementById('infoClass').textContent === '1班', 3000);
-  check('student-dashboard 个人信息显示班级', okInfo, 'infoClass=' + document.getElementById('infoClass').textContent);
-  const infoTab = [...document.querySelectorAll('[data-act="showTab"]')].find((el) => (el.getAttribute('data-a') || '').includes('info'));
+  const okClass = await waitFor(() => document.getElementById('infoClass').textContent === '高一1班', 3000);
+  check('student-dashboard 显示班级与学号', okClass && document.getElementById('infoStudentNo').textContent === studentNo, 'class=' + document.getElementById('infoClass').textContent + ' no=' + document.getElementById('infoStudentNo').textContent);
+  const okScore = await waitFor(() => document.getElementById('scoreList').textContent.includes('语文'), 3000);
+  check('student-dashboard 成绩显示教师录的分数', okScore && document.getElementById('scoreList').textContent.includes('88'), document.getElementById('scoreList').textContent.slice(0, 120));
+  check('student-dashboard 统计卡片平均分', document.getElementById('avgScore').textContent === '88', 'avg=' + document.getElementById('avgScore').textContent);
+  const schedTab = document.querySelector('.nav-tab[data-tab="schedule"]');
+  if (schedTab) schedTab.click();
+  await sleep(150);
+  check('student-dashboard 我的课表显示课程', document.getElementById('scheduleBox').textContent.includes('语文') && document.getElementById('scheduleTab').style.display !== 'none');
+  const pointsTab = document.querySelector('.nav-tab[data-tab="points"]');
+  if (pointsTab) pointsTab.click();
+  await sleep(150);
+  check('student-dashboard 我的积分', document.getElementById('pointsBox').textContent.includes('值日') && document.getElementById('pointsTotal').textContent === '3', 'total=' + document.getElementById('pointsTotal').textContent);
+  const infoTab = document.querySelector('.nav-tab[data-tab="info"]');
   if (infoTab) infoTab.click();
-  check('student-dashboard 切换个人信息标签', document.getElementById('infoTab').style.display !== 'none');
+  check('student-dashboard 个人信息显示座位', document.getElementById('infoSeat').textContent === '1 排 1 座', document.getElementById('infoSeat').textContent);
+  const noticesTab = document.querySelector('.nav-tab[data-tab="notices"]');
+  if (noticesTab) noticesTab.click();
+  await waitFor(() => document.getElementById('noticesBox').textContent.includes('周五家长会'), 3000);
+  check('student-dashboard 通知列表显示班级/全校通知', document.getElementById('noticesBox').textContent.includes('周五家长会') && document.getElementById('noticesBox').textContent.includes('全校通知'), document.getElementById('noticesBox').textContent.slice(0, 160));
+  const readBtn = document.querySelector('#noticesBox [data-act="readNotice"]');
+  if (readBtn) readBtn.click();
+  await waitFor(() => document.getElementById('noticesBox').textContent.includes('已读'), 3000);
+  check('student-dashboard 标记通知已读', document.getElementById('noticesBox').textContent.includes('已读'));
   check('student-dashboard 无脚本错误', errors.length === 0, errors.join(' | ').slice(0, 400));
   window.close();
 }
@@ -242,13 +322,14 @@ function check(name, cond, extra) {
 // 4.6 家长端
 {
   const { window, document, errors } = await openPage('/parent-dashboard.html', parentToken, {});
-  const okChild = await waitFor(() => document.getElementById('childrenList').innerHTML.includes('张三'), 3000);
-  check('parent-dashboard 显示已绑定孩子', okChild, document.getElementById('childrenList').innerHTML.slice(0, 200));
-  const card = document.querySelector('.child-card');
-  if (card) card.click();
-  await sleep(400);
-  const scoresEl = card ? document.querySelector('[id^="scores-"]') : null;
-  check('parent-dashboard 点击孩子加载成绩区域', !!scoresEl && (scoresEl.innerHTML.includes('暂无成绩记录') || scoresEl.innerHTML.includes('平均分')), scoresEl ? scoresEl.innerHTML.slice(0, 160) : 'none');
+  const okChild = await waitFor(() => document.getElementById('childrenList').textContent.includes('张三') && document.getElementById('childrenList').textContent.includes(studentNo), 3000);
+  check('parent-dashboard 显示已绑定孩子（学号+姓名）', okChild, document.getElementById('childrenList').textContent.slice(0, 160));
+  const okDetail = await waitFor(() => document.getElementById('childDetail').textContent.includes('语文') && document.getElementById('childDetail').textContent.includes('88'), 4000);
+  check('parent-dashboard 孩子详情显示成绩/课表/积分/座位', okDetail && document.getElementById('childDetail').textContent.includes('1 排 1 座') && document.getElementById('childDetail').textContent.includes('值日'), document.getElementById('childDetail').textContent.slice(0, 200));
+  const noticesTab = document.querySelector('.nav-tab[data-tab="notices"]');
+  if (noticesTab) noticesTab.click();
+  await waitFor(() => document.getElementById('noticesBox').textContent.includes('周五家长会'), 3000);
+  check('parent-dashboard 通知列表显示班级/全校通知', document.getElementById('noticesBox').textContent.includes('周五家长会') && document.getElementById('noticesBox').textContent.includes('全校通知'), document.getElementById('noticesBox').textContent.slice(0, 160));
   check('parent-dashboard 无脚本错误', errors.length === 0, errors.join(' | ').slice(0, 400));
   window.close();
 }
@@ -290,23 +371,23 @@ function check(name, cond, extra) {
   await sleep(200);
   check('S3 选择云端版本后本地缓存=云端值', JSON.stringify(window.cloudGet('finance::高一1班')) === JSON.stringify([{ amount: 999 }]), JSON.stringify(window.cloudGet('finance::高一1班')));
 
-  // (b) 另一设备写入 seating v1；当前页写 → 冲突 → 选“用我的覆盖云端” → 重试成功 v2
-  const other2 = await api('PUT', '/api/class-data', { token: teacherToken, body: { className: '高一1班', key: 'seating', baseVersion: 0, value: { rows: 9 } } });
-  check('S3 另一设备写入 seating 成功(v1)', other2.status === 200 && other2.data.version === 1, JSON.stringify(other2.data));
+  // (b) 另一设备写入 mod::probe v1；当前页写 → 冲突 → 选“用我的覆盖云端” → 重试成功 v2
+  const other2 = await api('PUT', '/api/class-data', { token: teacherToken, body: { className: '高一1班', key: 'mod::probe', baseVersion: 0, value: { n: 9 } } });
+  check('S3 另一设备写入 mod::probe 成功(v1)', other2.status === 200 && other2.data.version === 1, JSON.stringify(other2.data));
 
-  window.cloudSet('seating::高一1班', { rows: 4 });
+  window.cloudSet('mod::probe::高一1班', { n: 4 });
   const flushP2 = window.flushCloudStore();
   await waitFor(() => !!document.querySelector('[data-choice="mine"]'), 3000);
   const mineBtn = document.querySelector('[data-choice="mine"]');
-  check('S3 seating 冲突弹窗出现', !!mineBtn);
+  check('S3 mod::probe 冲突弹窗出现', !!mineBtn);
   if (mineBtn) mineBtn.click();
   await flushP2;
   await sleep(250);
   await window.flushCloudStore(); // 触发以新 baseVersion 的重试
   await sleep(300);
-  const final = await api('GET', '/api/class-data?className=' + encodeURIComponent('高一1班') + '&keys=seating', { token: teacherToken });
-  const seatItem = final.data && final.data.items && final.data.items.seating;
-  check('S3 选择“用我的覆盖”后云端为我的值且版本升到 2', !!seatItem && seatItem.version === 2 && seatItem.value.rows === 4, JSON.stringify(final.data));
+  const final = await api('GET', '/api/class-data?className=' + encodeURIComponent('高一1班') + '&keys=' + encodeURIComponent('mod::probe'), { token: teacherToken });
+  const probeItem = final.data && final.data.items && final.data.items['mod::probe'];
+  check('S3 选择“用我的覆盖”后云端为我的值且版本升到 2', !!probeItem && probeItem.version === 2 && probeItem.value.n === 4, JSON.stringify(final.data));
 
   // (c) 不同 key 互不影响：pending 里只剩提交成功的（seating 已清）
   check('S3 冲突流程无脚本错误', errors.length === 0, errors.join(' | ').slice(0, 300));

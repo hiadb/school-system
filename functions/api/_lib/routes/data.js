@@ -8,6 +8,7 @@
 import { ApiError, json, readJson, str } from '../http.js';
 import { requireAuth } from '../auth.js';
 import { assertClassAccess, teacherClassSet } from '../permissions.js';
+import { syncRosterProfiles } from '../studentdata.js';
 
 const SHARED_STORE_CLASS = '__sys_class_store__';
 const MAX_PAYLOAD_BYTES = 2_000_000;
@@ -94,6 +95,13 @@ export async function handleData(request, env, url, path) {
     )
       .bind(className, dataKey, payload, user.userId, now)
       .run();
+    if (dataKey === 'roster') {
+      try {
+        await syncRosterProfiles(env, className, body.data);
+      } catch (e) {
+        console.error('syncRosterProfiles failed:', e && e.stack ? e.stack : e);
+      }
+    }
     return json({ success: true });
   }
 

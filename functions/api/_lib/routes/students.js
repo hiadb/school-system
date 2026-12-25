@@ -28,15 +28,33 @@ function studentView(s) {
 }
 
 async function listParentChildren(env, parentId) {
+  // S3 之后 parent_students.student_id 存的是花名册学号（student_profiles.student_no）
   const { results } = await env.DB.prepare(
-    `SELECT s.* FROM students s
-       JOIN parent_students ps ON ps.student_id = s.student_id
+    `SELECT sp.student_no, sp.class_name, sp.name, sp.user_id
+       FROM parent_students ps JOIN student_profiles sp ON sp.student_no = ps.student_id
       WHERE ps.parent_id = ? AND ps.status = 'approved'
-      ORDER BY s.name`
+      ORDER BY sp.name`
   )
     .bind(parentId)
     .all();
-  return (results || []).map(studentView);
+  const mapped = (results || []).map((p) => ({
+    studentId: p.student_no,
+    studentNo: p.student_no,
+    name: p.name || '',
+    class: p.class_name || '',
+    className: p.class_name || '',
+    userId: p.user_id || '',
+    bound: true,
+  }));
+  if (mapped.length) return mapped;
+  // 兼容尚未迁移的旧绑定（student_id = 旧账号 id）
+  const { results: legacy } = await env.DB.prepare(
+    `SELECT s.* FROM students s JOIN parent_students ps ON ps.student_id = s.student_id
+      WHERE ps.parent_id = ? AND ps.status = 'approved' ORDER BY s.name`
+  )
+    .bind(parentId)
+    .all();
+  return (legacy || []).map((s) => ({ ...studentView(s), studentNo: s.student_id }));
 }
 
 export async function handleStudents(request, env, url, path) {
@@ -50,7 +68,8 @@ export async function handleStudents(request, env, url, path) {
   }
 
   // ============ 家长：绑定学生 ============
-  // 需要同时提供学生 ID 与姓名做核验；学生已有其他家长绑定则拒绝，需管理员处理
+  // 凭据：学号(studentNo) + 姓名；兼容旧字段 studentId（可传旧账号 id 或学号）
+  // 学生已有其他家长绑定则拒绝，需管理员处理
   if (path === '/api/parents/bind-student' && method === 'POST') {
     const user = await requireAuth(request, env);
     if (user.role !== 'parent') throw new ApiError(403, '无权限', 'FORBIDDEN');
@@ -58,23 +77,42 @@ export async function handleStudents(request, env, url, path) {
     await enforceRateLimit(env, `bind:${clientIp(request)}:${user.userId}`, 10, 3600);
 
     const body = await readJson(request);
-    const studentId = str(body.studentId, 64);
+    const rawNo = str(body.studentNo || body.studentId, 64);
     const studentName = str(body.studentName, 64);
-    if (!studentId) throw new ApiError(400, '缺少学生ID', 'MISSING_FIELD');
+    if (!rawNo) throw new ApiError(400, '缺少学生学号', 'MISSING_FIELD');
     if (!studentName) throw new ApiError(400, '请输入学生姓名以完成核验', 'MISSING_FIELD');
 
-    const student = await env.DB.prepare('SELECT * FROM students WHERE student_id = ?')
-      .bind(studentId)
+    // 优先按学号找 profile；兼容旧客户端传账号 id；再兜底旧 students 表
+    let profile = await env.DB.prepare('SELECT * FROM student_profiles WHERE student_no = ?')
+      .bind(rawNo)
       .first();
-    if (!student) throw new ApiError(404, '学生不存在', 'STUDENT_NOT_FOUND');
-    if (String(student.name || '').trim() !== studentName) {
-      throw new ApiError(403, '学生信息核验失败，请检查学生ID与姓名', 'VERIFY_FAILED');
+    if (!profile) {
+      profile = await env.DB.prepare('SELECT * FROM student_profiles WHERE user_id = ?')
+        .bind(rawNo)
+        .first();
+    }
+    let studentNo;
+    let personName;
+    if (profile) {
+      studentNo = profile.student_no;
+      personName = profile.name;
+    } else {
+      const legacy = await env.DB.prepare('SELECT * FROM students WHERE student_id = ?')
+        .bind(rawNo)
+        .first();
+      if (!legacy) throw new ApiError(404, '学生不存在', 'STUDENT_NOT_FOUND');
+      studentNo = legacy.student_id;
+      personName = legacy.name;
+    }
+
+    if (String(personName || '').trim() !== studentName) {
+      throw new ApiError(403, '学生信息核验失败，请检查学号与姓名', 'VERIFY_FAILED');
     }
 
     const { results: bindings } = await env.DB.prepare(
       "SELECT * FROM parent_students WHERE student_id = ? AND status = 'approved'"
     )
-      .bind(studentId)
+      .bind(studentNo)
       .all();
     const approved = (bindings || [])[0];
     if (approved) {
@@ -91,13 +129,13 @@ export async function handleStudents(request, env, url, path) {
          VALUES (?, ?, 'approved', ?, ?, 'name-verified')
          ON CONFLICT(parent_id, student_id) DO UPDATE SET
            status = 'approved', approved_at = excluded.approved_at, approved_by = excluded.approved_by`
-      ).bind(user.userId, studentId, now, now),
+      ).bind(user.userId, studentNo, now, now),
       env.DB.prepare('UPDATE students SET parent_id = ? WHERE student_id = ?').bind(
         user.userId,
-        studentId
+        studentNo
       ),
     ]);
-    return json({ success: true, message: '绑定成功' });
+    return json({ success: true, message: '绑定成功', studentNo });
   }
 
   // ============ 学生列表（按角色裁剪） ============

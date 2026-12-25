@@ -189,7 +189,12 @@ export async function handleExams(request, env, url, path) {
     const studentId = decodeSegment(mStudentScore[1]);
 
     if (user.role === 'student') {
-      if (studentId !== user.userId) throw new ApiError(403, '无权限', 'FORBIDDEN');
+      if (studentId !== user.userId) {
+        const p = await env.DB.prepare('SELECT student_no FROM student_profiles WHERE user_id = ?')
+          .bind(user.userId)
+          .first();
+        if (!p || p.student_no !== studentId) throw new ApiError(403, '无权限', 'FORBIDDEN');
+      }
     } else if (user.role === 'parent') {
       if (!(await isParentOf(env, user.userId, studentId))) {
         throw new ApiError(403, '无权限', 'FORBIDDEN');

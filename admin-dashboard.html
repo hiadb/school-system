@@ -205,6 +205,7 @@
             <button class="nav-tab" data-act="showTab" data-a='[&quot;grades&quot;]'>🏫 年级管理</button>
             <button class="nav-tab" data-act="showTab" data-a='[&quot;classes&quot;]'>📚 班级管理</button>
             <button class="nav-tab" data-act="showTab" data-a='[&quot;invites&quot;]'>🎫 邀请码管理</button>
+            <button class="nav-tab" data-act="showTab" data-a='[&quot;notices&quot;]'>📢 通知公告</button>
         </div>
         
         <div class="content">
@@ -292,6 +293,31 @@
                         <tbody id="teacherInviteList"><tr><td colspan="3" class="loading">加载中...</td></tr></tbody>
                     </table>
                 </div>
+
+                <!-- 通知公告 -->
+                <div id="noticesTab" style="display: none;">
+                    <h2 style="margin-bottom: 20px;">📢 通知公告</h2>
+                    <div style="background:#f8f9fa;border-radius:8px;padding:16px;margin-bottom:20px;">
+                        <h3 style="margin-bottom:10px;font-size:16px;">发布通知</h3>
+                        <div style="display:flex;flex-direction:column;gap:10px;">
+                            <input id="adminNoticeTitle" type="text" maxlength="100" placeholder="标题" style="padding:8px;border:1px solid #ddd;border-radius:5px;">
+                            <textarea id="adminNoticeBody" rows="4" placeholder="通知内容" style="padding:8px;border:1px solid #ddd;border-radius:5px;resize:vertical;"></textarea>
+                            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                                <select id="adminNoticeAudience" style="padding:8px;border:1px solid #ddd;border-radius:5px;">
+                                    <option value="all">全校（所有人）</option>
+                                    <option value="role:student">仅学生</option>
+                                    <option value="role:teacher">仅教师</option>
+                                    <option value="role:parent">仅家长</option>
+                                    <option value="class">指定班级</option>
+                                </select>
+                                <input id="adminNoticeClass" type="text" placeholder="班级全名（仅“指定班级”时填写，如 八年级803）" style="padding:8px;border:1px solid #ddd;border-radius:5px;flex:1;min-width:200px;">
+                                <label style="font-size:13px;color:#555;"><input type="checkbox" id="adminNoticePinned"> 置顶</label>
+                                <button class="btn btn-set-teacher" data-act="publishAdminNotice" data-a='[]'>发布</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="adminNoticeList"><p class="loading">加载中...</p></div>
+                </div>
             </div>
         </div>
     </div>
@@ -302,5 +328,6 @@
     <script src="/assets/js/auth.js"></script>
     <script src="/assets/js/ui.js"></script>
     <script src="/assets/js/pages/admin-dashboard.js"></script>
+    <script src="/assets/js/pages/admin-extras.js"></script>
 </body>
 </html>

@@ -7,6 +7,17 @@
 import { ApiError, json, readJson, str } from '../http.js';
 import { requireAuth } from '../auth.js';
 import { assertClassAccess } from '../permissions.js';
+import { syncRosterProfiles } from '../studentdata.js';
+
+// 花名册保存后同步 student_profiles（学号 ↔ 账号桥）
+async function afterKeySaved(env, className, key, value) {
+  if (key !== 'roster') return;
+  try {
+    await syncRosterProfiles(env, className, value);
+  } catch (e) {
+    console.error('syncRosterProfiles failed:', e && e.stack ? e.stack : e);
+  }
+}
 
 const KEY_RE = /^[A-Za-z0-9_:.-]{1,64}$/;
 const MAX_VALUE_BYTES = 2_000_000;
@@ -108,6 +119,7 @@ export async function handleClassData(request, env, url, path) {
         .bind(className, key, valueJson, user.userId, now)
         .run();
       if (res.meta && res.meta.changes === 1) {
+        await afterKeySaved(env, className, key, body.value);
         return json({ success: true, version: 1, updatedAt: now });
       }
       const conflict = await conflictResponse();
@@ -124,6 +136,7 @@ export async function handleClassData(request, env, url, path) {
       .bind(valueJson, user.userId, now, className, key, baseVersion)
       .run();
     if (res.meta && res.meta.changes === 1) {
+      await afterKeySaved(env, className, key, body.value);
       return json({ success: true, version: baseVersion + 1, updatedAt: now });
     }
 

@@ -256,6 +256,7 @@
                         <button class="btn-export" data-act="exportRosterExcel" data-a="${esc(JSON.stringify([]))}">📤 导出Excel</button>
                         <button class="btn-import" data-act="showImportRosterForm" data-a="${esc(JSON.stringify([]))}">📥 导入Excel</button>
                         <button class="btn-import" data-act="downloadExcelTemplate" data-a="${esc(JSON.stringify([]))}" style="background:#607d8b;">📋 下载模板</button>
+<button class="btn-import" data-act="openRosterBindingPanel" data-a="${esc(JSON.stringify([]))}" style="background:#00897b;">🔗 账号绑定</button>
                     </div>
                     <div id="importRosterContainer"></div>
                     <div class="roster-table-container">
@@ -1854,7 +1855,7 @@
             const ai = document.querySelector(`.nav-item[data-tab="${moduleName}"]`); 
             if (ai) ai.classList.add('active'); 
             const mt = { 
-                'roster':'📋 学生花名册', 'points-list':'📋 积分清单', 'points-assessment':'📅 周积分', 'points-details':'📝 积分明细', 
+                'roster':'📋 学生花名册', 'notices':'📢 通知公告', 'points-list':'📋 积分清单', 'points-assessment':'📅 周积分', 'points-details':'📝 积分明细', 
                 'duty':'👥 班级值日', 'cleaning':'📋 班级卫生', 
                 'seating':'💺 排座位','activities':'🎉 班级活动','finance-overview':'💰 收支总览','finance-income':'📈 收入详情','finance-expense':'📉 支出详情','exam-list':'📝 考试列表','score-entry':'✏️ 成绩录入','exam-analysis':'📊 单次分析','trend-analysis':'📈 个人趋势','subject-settings':'⚙️ 考试情况','homework-list':'📚 作业列表','homework-stats':'📊 作业统计看板','discipline-dashboard':'⚠️ 违纪数据看板','discipline-records':'📋 违纪记录明细','leave':'🏥 请假管理','risk-home':'🚨 风险预警首页','emotion-warning':'😟 学生情绪预警','special-constitution':'🏥 特殊体质登记','dropout-risk':'🚫 辍学风险预警','return-tracking':'🔍 未返校跟踪','conflict-resolution':'🤝 矛盾排查','conversations':'💬 谈话记录','parent-communication':'📞 家校沟通','work-traces':'📁 工作留痕','training-records':'📝 培训记录','lecture-records':'🎤 讲座记录','activity-participation':'🎯 活动参与','hours-stats':'⏱️ 学时统计' 
             }; 
@@ -1881,7 +1882,7 @@
             else if (moduleName === 'discipline-records') renderGenericModule('discipline-records');
             else if (moduleName === 'risk-home') showRiskHome();
             else if (moduleName === 'hours-stats') showHoursStats();
-            else if (MODULE_DEFS[moduleName]) renderGenericModule(moduleName);
+            else if (moduleName === 'notices') showNoticesModule(); else if (MODULE_DEFS[moduleName]) renderGenericModule(moduleName);
             else content.innerHTML = `<div style="text-align:center;padding:60px 20px;"><div style="font-size:48px;margin-bottom:20px;">🚧</div><h2>${title}</h2><p style="color:#999;">该功能正在开发中</p></div>`; 
         }
         

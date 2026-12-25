@@ -15,15 +15,20 @@ assets/js/auth.js         getToken/getUser/setSession/clearSession/logout/requir
 assets/js/ui.js           escapeHtml/esc、toast（并接管 window.alert）、data-act 事件委托
 assets/js/pages/*.js      七个页面各自的脚本（原内联脚本抽出）
 assets/js/pages/teacher-store.js  教师端云端同步 store（按 key 乐观锁、pending 落盘、冲突对话框）
+assets/js/pages/teacher-extras.js 教师端扩展：花名册账号绑定面板 + 通知公告模块
+assets/js/pages/admin-extras.js   管理员端扩展：通知公告（全校/角色/班级）
 assets/vendor/xlsx.full.min.js  SheetJS 0.20.3 本地副本（替换有漏洞的 CDN 0.18.5）
 functions/api/[[path]].js /api/* 唯一入口（路由分发 + 统一错误处理）
-functions/api/_lib/       工具与路由实现（http/crypto/auth/permissions/rate-limit/routes/*）
+functions/api/_lib/       工具与路由实现（http/crypto/auth/permissions/rate-limit/studentdata/notices/routes/*）
 migrations/0001_*.sql     S1 数据库迁移（sessions / rate_limits / parent_students / scores.created_at 等）
 migrations/0002_*.sql     S3 数据库迁移（class_data 版本化表 + 存量 rosters/points/__sys_class_store__ 拆分）
+migrations/0003_*.sql     连通性 Phase A：student_profiles（学号↔账号）+ parent_students 改按学号
+migrations/0004_*.sql     连通性 Phase B：notices / notice_reads 通知公告与已读回执
 tests/run.mjs             后端本地回归（node:sqlite 模拟 D1，直接调 onRequest）
 tests/migration-0002.test.mjs  单独验证 0002 迁移（含共享 blob 拆分）
-tests/verify-static.mjs   前端静态校验（无内联脚本/事件、CSP、依赖）
-tests/smoke-dom.mjs       jsdom 运行时冒烟（真实页面 + 真实后端 + 冲突流程；需要 jsdom，见下）
+tests/migration-0003.test.mjs  单独验证 0003/0004 迁移（学生身份桥回填 + 家长绑定改学号）
+tests/verify-static.mjs   前端静态校验（无内联脚本/事件、CSP、依赖、data-a JSON）
+tests/smoke-dom.mjs       jsdom 运行时冒烟（真实页面 + 真实后端 + 冲突/连通流程；需要 jsdom，见下）
 ```
 
 ## 本地测试
@@ -31,10 +36,11 @@ tests/smoke-dom.mjs       jsdom 运行时冒烟（真实页面 + 真实后端 + 
 需要 Node.js 22+（使用内置 `node:sqlite`）：
 
 ```
-node tests/run.mjs             # 后端 15 项（含 S3 class-data 版本/冲突/兼容层）
+node tests/run.mjs             # 后端 18 项（含连通性：身份桥/家长查看/通知/绑定）
 node tests/migration-0002.test.mjs  # 0002 迁移 SQL 校验（blob 拆分）
+node tests/migration-0003.test.mjs  # 0003/0004 迁移 SQL 校验（身份桥回填 + 通知表）
 node tests/verify-static.mjs   # 静态校验，零依赖
-node tests/smoke-dom.mjs       # jsdom 冒烟 33 项（可选，需要 npm i jsdom；否则跳过）
+node tests/smoke-dom.mjs       # jsdom 冒烟 48 项（可选，需要 npm i jsdom；否则跳过）
 ```
 
 ## 上线步骤（S1）
@@ -103,10 +109,30 @@ node tests/smoke-dom.mjs       # jsdom 冒烟 33 项（可选，需要 npm i jsd
 - **D1 迁移 0002（控制台逐条执行 4 条）**：`CREATE TABLE class_data` → roster 迁移 → points 迁移 → 拆分共享 blob（完整 SQL 见 `migrations/0002_class_data_versions.sql`）。
   先执行迁移再上传代码；迁移只新增表/读取旧表，对 S2 线上代码无影响。
 
+## 连通性改造已完成（Phase A + B）
+
+- **学生身份桥 `student_profiles`**：`student_no`（花名册学号 = `scores.student_id`）↔ `user_id`（登录账号，可空）。
+  迁移 0003 从各班花名册灌入并按「姓名+班级」回填旧账号；匹配不到的旧账号自建 profile 保底；
+  `parent_students.student_id` 改存学号（旧绑定自动映射）。
+- **注册自动绑定**：学生用邀请码注册时，后端按姓名在该班花名册里找**唯一未绑定**的同名学生并认领学号；
+  花名册没有该姓名 → **自动补录一行花名册**（按班级数字生成学号）并绑定；同名多个 → 注册成功但标记「待认领」。
+- **教师花名册同步与绑定**：保存花名册（`/api/class-data` key=roster 或旧 `/api/data/roster`）自动同步 `student_profiles`；
+  教师端花名册工具栏新增「🔗 账号绑定」面板（`/api/teacher/roster-status`、`/api/teacher/roster-bind`、`/api/teacher/roster-unbind`）：
+  查看每个学号的账号绑定状态、待认领的注册学生、手动绑定 / 解绑。
+- **学生端 `/api/me/*`**（同一份班级空间数据，不复制）：
+  `/api/me/student`、`/scores`、`/schedule`、`/points`、`/seat`、`/committee`、`/overview`。
+  学生工作台改版为 5 个标签：我的成绩（含统计卡片）、我的课表、我的积分、通知公告（未读红点/标记已读）、个人信息（学号/座位/班委职务）。
+- **家长端**：`/api/parents/children` 返回学号/班级/姓名；新增 `/api/parents/children/:studentNo/(scores|schedule|points|seat|committee)`；
+  绑定改为「学号 + 姓名」核验（旧字段 `studentId` 仍兼容）；孩子卡片点击后展示 成绩 / 课表 / 积分 / 座位 / 班委；
+  新增通知公告标签页。
+- **通知公告（0004）**：`notices` + `notice_reads`；`GET/POST /api/notices`、`POST /api/notices/:id/read`、`DELETE /api/notices/:id`。
+  可见范围：`all`（全校）/ `role`（按角色）/ `class`（该班学生、该班任课教师、该班学生已绑定家长），管理员可见全部并可按 `scope=sent|all` 查看已读人数。
+  教师端侧栏新增「📢 通知公告」（发布本班通知 + 我发布的带已读人数 + 收到的通知可标记已读）；
+  管理员端新增「📢 通知公告」标签页（全校/角色/班级发布、已读人数、删除）。
+
 ## 已知遗留（后续阶段）
 
 - **全量 innerHTML 转义**：`esc()` 已全局可用、CSP 已挡住内联脚本与事件，但 131 处模板插值尚未逐个套 `esc()`（下一步做）。
-- 教师端/管理端的 fetch 调用尚未统一改用 `apiRequest()`（公共层已就绪）；各页仍保留原生 `fetch` + 自己的错误处理。
+- 教师端/管理端旧代码的 fetch 调用尚未统一改用 `apiRequest()`（新页面已用）；各页仍保留原生 `fetch` + 自己的错误处理。
 - 教师端 226KB 单文件拆分（S4）、`style-src` 中内联样式的进一步收敛。
-- 学生身份打通：花名册里的前端生成学号（`scores.student_id`）与账号 `students.student_id` 尚未关联。
-- 通知公告、审计日志、批量导入、修改密码/找回 UI、响应式、Playwright 冒烟、备份与合规材料。
+- 审计日志、批量导入、修改密码/找回 UI、响应式、Playwright 冒烟、备份与合规材料。

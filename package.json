@@ -6,7 +6,7 @@
   "description": "学校管理系统：静态前端 + Cloudflare Pages Functions (D1)",
   "scripts": {
     "test": "node tests/run.mjs",
-    "test:migration": "node tests/migration-0002.test.mjs",
+    "test:migration": "node tests/migration-0002.test.mjs && node tests/migration-0003.test.mjs",
     "verify": "node tests/verify-static.mjs",
     "smoke": "node tests/smoke-dom.mjs"
   }

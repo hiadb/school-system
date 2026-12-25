@@ -16,6 +16,7 @@
             document.getElementById('gradesTab').style.display = 'none';
             document.getElementById('classesTab').style.display = 'none';
             document.getElementById('invitesTab').style.display = 'none';
+            document.getElementById('noticesTab').style.display = 'none';
             
             if (tabName === 'users') {
                 document.getElementById('usersTab').style.display = 'block';
@@ -28,6 +29,9 @@
             } else if (tabName === 'invites') {
                 document.getElementById('invitesTab').style.display = 'block';
                 loadAllInviteCodes();
+            } else if (tabName === 'notices') {
+                document.getElementById('noticesTab').style.display = 'block';
+                showAdminNoticesTab();
             }
         }
         

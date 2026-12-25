@@ -11,6 +11,7 @@ import {
   publicUser,
 } from '../auth.js';
 import { enforceRateLimit } from '../rate-limit.js';
+import { planStudentLink } from '../studentdata.js';
 
 const ROLES = ['admin', 'teacher', 'student', 'parent'];
 const USERNAME_RE = /^[^\s]{2,32}$/;
@@ -120,6 +121,7 @@ export async function handleAuth(request, env, url, path) {
       }
     }
 
+    let studentNo = '';
     try {
       const nowMs = Date.now();
       const statements = [
@@ -143,6 +145,10 @@ export async function handleAuth(request, env, url, path) {
             now
           )
         );
+        // 按姓名认领花名册学号；没有则自动补录花名册并绑定（同名多个则留待教师认领）
+        const link = await planStudentLink(env, { userId, realName, invite });
+        studentNo = link.studentNo || '';
+        for (const st of link.statements) statements.push(st);
       } else if (role === 'teacher' || role === 'parent') {
         // 教师 / 家长邀请码可复用：记录使用次数与使用者列表
         let usedList = [];
@@ -183,7 +189,7 @@ export async function handleAuth(request, env, url, path) {
     return json({
       success: true,
       token: session.token,
-      user: { userId, username, realName, role, email, phone },
+      user: { userId, username, realName, role, email, phone, studentNo },
     });
   }
 
