@@ -318,10 +318,14 @@
                         <label>学生ID</label>
                         <input type="text" id="studentId" placeholder="请输入学生ID" required>
                     </div>
+                    <div class="form-group">
+                        <label>学生姓名</label>
+                        <input type="text" id="studentName" placeholder="请输入学生姓名（用于核验）" required>
+                    </div>
                     <button type="submit" class="btn-submit">绑定学生</button>
                 </form>
                 <p style="margin-top: 20px; color: #666; font-size: 14px;">
-                    💡 提示：请联系学校获取学生ID
+                    💡 提示：学生ID 与姓名需与学校登记的一致；如果该学生已被其他家长绑定，请联系管理员处理。
                 </p>
             </div>
         </div>
@@ -329,8 +333,7 @@
     
     <script>
         // ========== 配置 ==========
-        const WORKER_URL = 'https://zqapi.hiadb.dpdns.org';
-        const API_BASE = WORKER_URL + '/api';
+        const API_BASE = '/api';
         
         // ========== 工具函数 ==========
         function getToken() {
@@ -368,25 +371,36 @@
             if (score >= 60) return 'score-medium';
             return 'score-low';
         }
-        
+
+        function esc(v) {
+            return String(v == null ? '' : v)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         // ========== 加载孩子列表 ==========
         async function loadChildren() {
-            const user = getUser();
-            
+            const childrenList = document.getElementById('childrenList');
+
             try {
-                const response = await fetch(API_BASE + '/students', {
+                const response = await fetch(API_BASE + '/parents/children', {
                     headers: {
                         'Authorization': 'Bearer ' + getToken()
                     }
                 });
-                
-                const students = await response.json();
-                const childrenList = document.getElementById('childrenList');
-                
-                // 筛选出自己的孩子
-                const myChildren = students.filter(s => s.parentId === user.userId);
-                
-                if (myChildren.length === 0) {
+
+                if (response.status === 401) {
+                    window.location.href = '/login.html';
+                    return;
+                }
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+
+                const myChildren = await response.json();
+
+                if (!Array.isArray(myChildren) || myChildren.length === 0) {
                     childrenList.innerHTML = `
                         <div class="empty-state">
                             <div class="icon">👨‍👩‍👦</div>
@@ -396,46 +410,64 @@
                     `;
                 } else {
                     childrenList.innerHTML = myChildren.map(child => `
-                        <div class="child-card" onclick="loadChildScores('${child.studentId}', '${child.name}')">
+                        <div class="child-card" data-sid="${esc(child.studentId)}" data-name="${esc(child.name)}">
                             <div class="child-info">
                                 <div>
-                                    <div class="child-name">${child.name}</div>
-                                    <div class="child-class">${child.class || '未分班'}</div>
+                                    <div class="child-name">${esc(child.name)}</div>
+                                    <div class="child-class">${esc(child.class || '未分班')}</div>
                                 </div>
                                 <div style="font-size: 32px;">📊</div>
                             </div>
-                            <div id="scores-${child.studentId}" style="margin-top: 10px;">
+                            <div id="scores-${esc(child.studentId)}" style="margin-top: 10px;">
                                 <p style="color: #666;">点击查看成绩</p>
                             </div>
                         </div>
                     `).join('');
+                    childrenList.querySelectorAll('.child-card').forEach(card => {
+                        card.addEventListener('click', () => loadChildScores(card.dataset.sid, card.dataset.name));
+                    });
                 }
             } catch (error) {
                 console.error('加载孩子列表失败:', error);
+                childrenList.innerHTML = `
+                    <div class="empty-state">
+                        <div class="icon">⚠️</div>
+                        <p>加载失败，请稍后重试</p>
+                    </div>
+                `;
             }
         }
-        
+
         // ========== 加载孩子成绩 ==========
         async function loadChildScores(studentId, studentName) {
+            const scoresContainer = document.getElementById('scores-' + studentId);
+            if (!scoresContainer) return;
+            scoresContainer.innerHTML = '<p style="color: #999;">加载中...</p>';
+
             try {
-                const response = await fetch(API_BASE + '/scores/' + studentId, {
+                const response = await fetch(API_BASE + '/scores/' + encodeURIComponent(studentId), {
                     headers: {
                         'Authorization': 'Bearer ' + getToken()
                     }
                 });
-                
+
+                if (response.status === 401) {
+                    window.location.href = '/login.html';
+                    return;
+                }
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+
                 const scores = await response.json();
-                const scoresContainer = document.getElementById('scores-' + studentId);
-                
-                if (scores.length === 0) {
+
+                if (!Array.isArray(scores) || scores.length === 0) {
                     scoresContainer.innerHTML = '<p style="color: #999;">暂无成绩记录</p>';
                 } else {
-                    const avgScore = (scores.reduce((sum, s) => sum + parseFloat(s.score), 0) / scores.length).toFixed(1);
-                    
+                    const avgScore = (scores.reduce((sum, s) => sum + (parseFloat(s.score) || 0), 0) / scores.length).toFixed(1);
+
                     scoresContainer.innerHTML = `
                         <div style="background: white; padding: 15px; border-radius: 8px;">
                             <p style="font-weight: bold; margin-bottom: 10px;">
-                                ${studentName}的成绩（平均分：${avgScore}）
+                                ${esc(studentName)}的成绩（平均分：${avgScore}）
                             </p>
                             <table style="width: 100%; font-size: 14px;">
                                 <thead>
@@ -448,9 +480,9 @@
                                 <tbody>
                                     ${scores.map(score => `
                                         <tr>
-                                            <td>${score.subject}</td>
-                                            <td class="${getScoreClass(score.score)}">${score.score}</td>
-                                            <td>${score.examType || '未分类'}</td>
+                                            <td>${esc(score.subject)}</td>
+                                            <td class="${getScoreClass(score.score)}">${esc(score.score)}</td>
+                                            <td>${esc(score.examType || '未分类')}</td>
                                         </tr>
                                     `).join('')}
                                 </tbody>
@@ -460,20 +492,26 @@
                 }
             } catch (error) {
                 console.error('加载成绩失败:', error);
+                scoresContainer.innerHTML = '<p style="color: #c33;">加载失败，请稍后重试</p>';
             }
         }
-        
+
         // ========== 绑定学生 ==========
         document.getElementById('bindForm').addEventListener('submit', async function(e) {
             e.preventDefault();
-            
+
             const studentId = document.getElementById('studentId').value.trim();
-            
+            const studentName = document.getElementById('studentName').value.trim();
+
             if (!studentId) {
                 alert('请输入学生ID');
                 return;
             }
-            
+            if (!studentName) {
+                alert('请输入学生姓名以完成核验');
+                return;
+            }
+
             try {
                 const response = await fetch(API_BASE + '/parents/bind-student', {
                     method: 'POST',
@@ -481,11 +519,11 @@
                         'Content-Type': 'application/json',
                         'Authorization': 'Bearer ' + getToken()
                     },
-                    body: JSON.stringify({ studentId })
+                    body: JSON.stringify({ studentId, studentName })
                 });
-                
+
                 const data = await response.json();
-                
+
                 if (response.ok && data.success) {
                     alert('绑定成功！');
                     this.reset();

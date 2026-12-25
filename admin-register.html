@@ -151,7 +151,7 @@
             
             <div class="form-group">
                 <label for="password">密码</label>
-                <input type="password" id="password" placeholder="请输入密码（至少6位）" required minlength="6">
+                <input type="password" id="password" placeholder="请输入密码（至少8位）" required minlength="8">
             </div>
             
             <div class="form-group">
@@ -173,8 +173,7 @@
     </div>
     
     <script>
-        const WORKER_URL = 'https://zqapi.hiadb.dpdns.org';
-        const API_BASE = WORKER_URL + '/api';
+        const API_BASE = '/api';
         
         document.getElementById('adminRegisterForm').addEventListener('submit', async function(e) {
             e.preventDefault();
@@ -192,8 +191,8 @@
                 return;
             }
             
-            if (password.length < 6) {
-                showError('密码长度至少6位');
+            if (password.length < 8) {
+                showError('密码长度至少8位');
                 return;
             }
             
@@ -218,7 +217,7 @@
                 if (response.ok && data.success) {
                     showSuccess(data.message || '管理员注册成功！');
                     setTimeout(() => {
-                        window.location.href = '/admin-login.html';
+                        window.location.href = '/login.html';
                     }, 2000);
                 } else {
                     showError(data.error || '注册失败');

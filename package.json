@@ -1,0 +1,10 @@
+{
+  "name": "school-system",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "学校管理系统：静态前端 + Cloudflare Pages Functions (D1)",
+  "scripts": {
+    "test": "node tests/run.mjs"
+  }
+}

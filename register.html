@@ -118,7 +118,7 @@
             
             <div class="form-group">
                 <label for="password">密码</label>
-                <input type="password" id="password" required minlength="6">
+                <input type="password" id="password" required minlength="8">
             </div>
             
             <div class="form-group">
@@ -135,8 +135,7 @@
     </div>
     
     <script>
-        const WORKER_URL = 'https://zqapi.hiadb.dpdns.org';
-        const API_BASE = WORKER_URL + '/api';
+        const API_BASE = '/api';
         
         function selectRole(role) {
             document.querySelector(`input[name="role"][value="${role}"]`).checked = true;
