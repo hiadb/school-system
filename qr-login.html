@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>学校管理系统 - 扫码登录确认</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        body {
+            font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .login-container {
+            background: white;
+            padding: 36px 32px;
+            border-radius: 15px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            width: 100%;
+            max-width: 400px;
+        }
+
+        .logo {
+            text-align: center;
+            margin-bottom: 24px;
+        }
+
+        .logo h1 {
+            color: #333;
+            font-size: 26px;
+            margin-bottom: 10px;
+        }
+
+        .logo p {
+            color: #666;
+            font-size: 14px;
+        }
+
+        .qr-tip {
+            background: #f0f1ff;
+            color: #4a55b8;
+            font-size: 13px;
+            line-height: 1.6;
+            padding: 10px 12px;
+            border-radius: 8px;
+            margin-bottom: 18px;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 8px;
+            color: #555;
+            font-weight: 500;
+        }
+
+        input {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 16px;
+            transition: border-color 0.3s;
+        }
+
+        input:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .btn-login {
+            width: 100%;
+            padding: 14px;
+            background: #667eea;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+
+        .btn-login:hover {
+            background: #5a67d8;
+        }
+
+        .btn-login:disabled {
+            background: #a5aef0;
+            cursor: default;
+        }
+
+        .error-message {
+            background: #fee;
+            color: #c33;
+            padding: 12px;
+            border-radius: 8px;
+            margin-bottom: 18px;
+            display: none;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        .qr-state {
+            text-align: center;
+            padding: 24px 8px;
+        }
+
+        .qr-state-icon {
+            font-size: 40px;
+            margin-bottom: 12px;
+        }
+
+        .qr-state-text {
+            color: #555;
+            font-size: 15px;
+            line-height: 1.7;
+        }
+
+        .qr-footer {
+            text-align: center;
+            margin-top: 22px;
+            font-size: 13px;
+        }
+
+        .qr-footer a {
+            color: #667eea;
+            text-decoration: none;
+        }
+    </style>
+    <link rel="stylesheet" href="/assets/css/base.css">
+</head>
+<body>
+    <div class="login-container">
+        <div class="logo">
+            <h1>🏫 学校管理系统</h1>
+            <p>手机扫码登录确认</p>
+        </div>
+
+        <div id="qrState" class="qr-state">
+            <div id="qrStateIcon" class="qr-state-icon">⏳</div>
+            <p id="qrStateText" class="qr-state-text">正在验证二维码…</p>
+        </div>
+
+        <div id="qrFormWrap" hidden>
+            <div class="qr-tip">请在本页输入账号和密码，确认后<strong>电脑端</strong>将自动登录。</div>
+            <div id="qrError" class="error-message"></div>
+            <form id="qrLoginForm">
+                <div class="form-group">
+                    <label for="username">用户名</label>
+                    <input type="text" id="username" placeholder="请输入用户名" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+                </div>
+
+                <div class="form-group">
+                    <label for="password">密码</label>
+                    <input type="password" id="password" placeholder="请输入密码" autocomplete="current-password" required>
+                </div>
+
+                <button type="submit" id="qrSubmit" class="btn-login">确认登录</button>
+            </form>
+        </div>
+
+        <div class="qr-footer">
+            <a href="/login.html">前往电脑端登录页</a>
+        </div>
+    </div>
+
+    <script src="/assets/js/config.js"></script>
+    <script src="/assets/js/api.js"></script>
+    <script src="/assets/js/auth.js"></script>
+    <script src="/assets/js/ui.js"></script>
+    <script src="/assets/js/pages/qr-login.js"></script>
+</body>
+</html>

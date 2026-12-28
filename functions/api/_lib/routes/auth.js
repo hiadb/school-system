@@ -27,6 +27,30 @@ function checkPasswordPolicy(password) {
   }
 }
 
+// 校验账号密码（/api/auth/login 与 /api/auth/qr/confirm 共用）
+// 限流 → 查用户 → 校验哈希 → 禁用检查 → 旧 SHA-256 哈希（或迭代次数偏低）自动升级为 PBKDF2
+export async function verifyCredentials(env, username, password, rateKey) {
+  await enforceRateLimit(env, rateKey, 20, 900);
+
+  const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(username).first();
+  const passwordOk = user ? await verifyPassword(password, user.password_hash) : false;
+  if (!user || !passwordOk) {
+    throw new ApiError(401, '用户名或密码错误', 'INVALID_CREDENTIALS');
+  }
+  if (user.status !== 'active') {
+    throw new ApiError(403, '账号已被禁用', 'ACCOUNT_DISABLED');
+  }
+
+  const targetIterations = resolveIterations(env);
+  if (passwordNeedsUpgrade(user.password_hash, targetIterations)) {
+    const upgraded = await hashPassword(password, targetIterations);
+    await env.DB.prepare('UPDATE users SET password_hash = ? WHERE user_id = ?')
+      .bind(upgraded, user.user_id)
+      .run();
+  }
+  return user;
+}
+
 export async function handleAuth(request, env, url, path) {
   const method = request.method;
 
@@ -203,25 +227,7 @@ export async function handleAuth(request, env, url, path) {
     }
 
     const ip = clientIp(request);
-    await enforceRateLimit(env, `login:${ip}:${username}`, 20, 900);
-
-    const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(username).first();
-    const passwordOk = user ? await verifyPassword(password, user.password_hash) : false;
-    if (!user || !passwordOk) {
-      throw new ApiError(401, '用户名或密码错误', 'INVALID_CREDENTIALS');
-    }
-    if (user.status !== 'active') {
-      throw new ApiError(403, '账号已被禁用', 'ACCOUNT_DISABLED');
-    }
-
-    // 旧 SHA-256 哈希（或迭代次数偏低）登录成功后自动升级为 PBKDF2
-    const targetIterations = resolveIterations(env);
-    if (passwordNeedsUpgrade(user.password_hash, targetIterations)) {
-      const upgraded = await hashPassword(password, targetIterations);
-      await env.DB.prepare('UPDATE users SET password_hash = ? WHERE user_id = ?')
-        .bind(upgraded, user.user_id)
-        .run();
-    }
+    const user = await verifyCredentials(env, username, password, `login:${ip}:${username}`);
 
     const session = await createSession(env, user.user_id);
     return json({ success: true, token: session.token, user: publicUser(user) });

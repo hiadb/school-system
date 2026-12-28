@@ -3,6 +3,7 @@
 
 import { ApiError, fail } from './_lib/http.js';
 import { handleAuth } from './_lib/routes/auth.js';
+import { handleQrLogin } from './_lib/routes/qrlogin.js';
 import { handleAdmin } from './_lib/routes/admin.js';
 import { handleMe } from './_lib/routes/me.js';
 import { handleStudents } from './_lib/routes/students.js';
@@ -14,6 +15,7 @@ import { handleData } from './_lib/routes/data.js';
 
 const HANDLERS = [
   handleAuth,
+  handleQrLogin,
   handleAdmin,
   handleMe,
   handleStudents,

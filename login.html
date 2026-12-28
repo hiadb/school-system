@@ -10,7 +10,11 @@
             padding: 0;
             box-sizing: border-box;
         }
-        
+
+        [hidden] {
+            display: none !important;
+        }
+
         body {
             font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif;
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
@@ -20,7 +24,7 @@
             justify-content: center;
             padding: 20px;
         }
-        
+
         .login-container {
             background: white;
             padding: 40px;
@@ -29,34 +33,61 @@
             width: 100%;
             max-width: 400px;
         }
-        
+
         .logo {
             text-align: center;
-            margin-bottom: 30px;
+            margin-bottom: 24px;
         }
-        
+
         .logo h1 {
             color: #333;
             font-size: 28px;
             margin-bottom: 10px;
         }
-        
+
         .logo p {
             color: #666;
             font-size: 14px;
         }
-        
+
+        /* 登录方式切换标签 */
+        .login-tabs {
+            display: flex;
+            margin-bottom: 22px;
+            border-bottom: 2px solid #eee;
+        }
+
+        .login-tab {
+            flex: 1;
+            padding: 10px 0;
+            background: none;
+            border: none;
+            border-bottom: 3px solid transparent;
+            margin-bottom: -2px;
+            font-family: inherit;
+            font-size: 15px;
+            color: #888;
+            cursor: pointer;
+            transition: color 0.2s, border-color 0.2s;
+        }
+
+        .login-tab.active {
+            color: #667eea;
+            border-bottom-color: #667eea;
+            font-weight: bold;
+        }
+
         .form-group {
             margin-bottom: 20px;
         }
-        
+
         label {
             display: block;
             margin-bottom: 8px;
             color: #555;
             font-weight: 500;
         }
-        
+
         input {
             width: 100%;
             padding: 12px;
@@ -65,12 +96,12 @@
             font-size: 16px;
             transition: border-color 0.3s;
         }
-        
+
         input:focus {
             outline: none;
             border-color: #667eea;
         }
-        
+
         .btn-login {
             width: 100%;
             padding: 14px;
@@ -83,23 +114,23 @@
             cursor: pointer;
             transition: background 0.3s;
         }
-        
+
         .btn-login:hover {
             background: #5a67d8;
         }
-        
+
         .register-link {
             text-align: center;
             margin-top: 20px;
             color: #666;
         }
-        
+
         .register-link a {
             color: #667eea;
             text-decoration: none;
             font-weight: bold;
         }
-        
+
         .error-message {
             background: #fee;
             color: #c33;
@@ -107,6 +138,83 @@
             border-radius: 8px;
             margin-bottom: 20px;
             display: none;
+        }
+
+        /* ---------- 扫码登录 ---------- */
+        .qr-box {
+            position: relative;
+            width: 220px;
+            height: 220px;
+            margin: 0 auto 14px;
+            padding: 10px;
+            border: 2px solid #e0e0e0;
+            border-radius: 10px;
+            background: #fff;
+        }
+
+        .qr-code {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #999;
+            font-size: 14px;
+        }
+
+        .qr-code svg {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .qr-mask {
+            position: absolute;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            left: 0;
+            padding: 16px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.95);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            text-align: center;
+            color: #555;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        .qr-refresh {
+            padding: 8px 18px;
+            background: #667eea;
+            color: #fff;
+            border: none;
+            border-radius: 6px;
+            font-family: inherit;
+            font-size: 14px;
+            cursor: pointer;
+        }
+
+        .qr-refresh:hover {
+            background: #5a67d8;
+        }
+
+        .qr-hint {
+            text-align: center;
+            color: #555;
+            font-size: 14px;
+            margin-bottom: 6px;
+        }
+
+        .qr-sub {
+            text-align: center;
+            color: #999;
+            font-size: 12px;
+            line-height: 1.7;
         }
     </style>
     <link rel="stylesheet" href="/assets/css/base.css">
@@ -117,33 +225,51 @@
             <h1>🏫 学校管理系统</h1>
             <p>教师、学生、家长一体化管理平台</p>
         </div>
-        
+
+        <div class="login-tabs" role="tablist">
+            <button type="button" id="tabPassword" class="login-tab active" role="tab" data-act="switchLoginTab" data-a='["password"]'>账号密码登录</button>
+            <button type="button" id="tabQr" class="login-tab" role="tab" data-act="switchLoginTab" data-a='["qr"]'>扫码登录</button>
+        </div>
+
         <div id="errorMessage" class="error-message"></div>
-        
+
         <form id="loginForm">
             <div class="form-group">
                 <label for="username">用户名</label>
-                <input type="text" id="username" placeholder="请输入用户名" required>
+                <input type="text" id="username" placeholder="请输入用户名" autocomplete="username" required>
             </div>
-            
+
             <div class="form-group">
                 <label for="password">密码</label>
-                <input type="password" id="password" placeholder="请输入密码" required>
+                <input type="password" id="password" placeholder="请输入密码" autocomplete="current-password" required>
             </div>
-            
+
             <button type="submit" class="btn-login">登 录</button>
         </form>
-        
+
+        <div id="qrPanel" hidden>
+            <div class="qr-box">
+                <div id="qrCode" class="qr-code" aria-label="登录二维码"></div>
+                <div id="qrMask" class="qr-mask" hidden>
+                    <p id="qrMaskText"></p>
+                    <button type="button" id="qrRefresh" class="qr-refresh" data-act="startQrLogin">刷新二维码</button>
+                </div>
+            </div>
+            <p id="qrHint" class="qr-hint">请用手机扫描二维码</p>
+            <p class="qr-sub">扫码后请在手机上输入账号和密码<br>电脑端将自动登录</p>
+        </div>
+
         <div class="register-link">
             还没有账号？<a href="/register.html">立即注册</a>
         </div>
     </div>
-    
-    
+
+
     <script src="/assets/js/config.js"></script>
     <script src="/assets/js/api.js"></script>
     <script src="/assets/js/auth.js"></script>
     <script src="/assets/js/ui.js"></script>
+    <script src="/assets/vendor/qrcode.min.js"></script>
     <script src="/assets/js/pages/login.js"></script>
 </body>
 </html>

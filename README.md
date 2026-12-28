@@ -18,12 +18,16 @@ assets/js/pages/teacher-store.js  教师端云端同步 store（按 key 乐观�
 assets/js/pages/teacher-extras.js 教师端扩展：花名册账号绑定面板 + 通知公告模块
 assets/js/pages/admin-extras.js   管理员端扩展：通知公告（全校/角色/班级）
 assets/vendor/xlsx.full.min.js  SheetJS 0.20.3 本地副本（替换有漏洞的 CDN 0.18.5）
+assets/vendor/qrcode.min.js     qrcode-generator 1.4.4 本地副本（MIT，登录页二维码，不经 CDN）
+qr-login.html + assets/js/pages/qr-login.js  手机端扫码确认页（输入账号密码 → 确认电脑端登录）
 functions/api/[[path]].js /api/* 唯一入口（路由分发 + 统一错误处理）
 functions/api/_lib/       工具与路由实现（http/crypto/auth/permissions/rate-limit/studentdata/notices/routes/*）
+functions/api/_lib/routes/qrlogin.js  /api/auth/qr/* 扫码登录（start / info / confirm / poll）
 migrations/0001_*.sql     S1 数据库迁移（sessions / rate_limits / parent_students / scores.created_at 等）
 migrations/0002_*.sql     S3 数据库迁移（class_data 版本化表 + 存量 rosters/points/__sys_class_store__ 拆分）
 migrations/0003_*.sql     连通性 Phase A：student_profiles（学号↔账号）+ parent_students 改按学号
 migrations/0004_*.sql     连通性 Phase B：notices / notice_reads 通知公告与已读回执
+migrations/0005_*.sql     扫码登录：qr_login_tickets 票据表
 tests/run.mjs             后端本地回归（node:sqlite 模拟 D1，直接调 onRequest）
 tests/migration-0002.test.mjs  单独验证 0002 迁移（含共享 blob 拆分）
 tests/migration-0003.test.mjs  单独验证 0003/0004 迁移（学生身份桥回填 + 家长绑定改学号）
@@ -36,11 +40,11 @@ tests/smoke-dom.mjs       jsdom 运行时冒烟（真实页面 + 真实后端 + 
 需要 Node.js 22+（使用内置 `node:sqlite`）：
 
 ```
-node tests/run.mjs             # 后端 18 项（含连通性：身份桥/家长查看/通知/绑定）
+node tests/run.mjs             # 后端 21 项（含连通性：身份桥/家长查看/通知/绑定；扫码登录 3 项）
 node tests/migration-0002.test.mjs  # 0002 迁移 SQL 校验（blob 拆分）
 node tests/migration-0003.test.mjs  # 0003/0004 迁移 SQL 校验（身份桥回填 + 通知表）
 node tests/verify-static.mjs   # 静态校验，零依赖
-node tests/smoke-dom.mjs       # jsdom 冒烟 48 项（可选，需要 npm i jsdom；否则跳过）
+node tests/smoke-dom.mjs       # jsdom 冒烟 59 项（可选，需要 npm i jsdom；否则跳过）
 ```
 
 ## 上线步骤（S1）
@@ -129,6 +133,29 @@ node tests/smoke-dom.mjs       # jsdom 冒烟 48 项（可选，需要 npm i jsd
   可见范围：`all`（全校）/ `role`（按角色）/ `class`（该班学生、该班任课教师、该班学生已绑定家长），管理员可见全部并可按 `scope=sent|all` 查看已读人数。
   教师端侧栏新增「📢 通知公告」（发布本班通知 + 我发布的带已读人数 + 收到的通知可标记已读）；
   管理员端新增「📢 通知公告」标签页（全校/角色/班级发布、已读人数、删除）。
+
+## 扫码登录（0005）
+
+登录页新增「扫码登录」标签：电脑端展示二维码 → 手机扫码打开 `/qr-login.html?t=<ticket>` 输入账号密码 → 电脑端自动登录。
+
+**上线步骤**：
+1. 先在 D1 控制台逐条执行 `migrations/0005_qr_login.sql`（共 2 条：建 `qr_login_tickets` 表 + 索引）；
+2. 再把仓库更新到 GitHub main（Pages 自动发布新页面 `qr-login.html`、`assets/vendor/qrcode.min.js` 和 `functions/api/_lib/routes/qrlogin.js`）；
+3. 验证：电脑打开登录页 → 扫码登录 → 手机扫码输入账号密码 → 电脑端自动进入对应工作台。
+
+**接口（`functions/api/_lib/routes/qrlogin.js`）**：
+- `POST /api/auth/qr/start` → `{ ticket, pollSecret, expiresAt, ttlSeconds }`（有效期 3 分钟；二维码内容 = `<同源>/qr-login.html?t=<ticket>`）
+- `GET /api/auth/qr/info?ticket=...` → `{ status: 'pending' | 'confirmed' | 'expired' | 'invalid' }`（手机端打开页面时检查）
+- `POST /api/auth/qr/confirm { ticket, username, password }` → 校验账号密码（与 `/api/auth/login` 共用 `verifyCredentials` 与限流键），票据置为 `confirmed`；**不返回 token**
+- `POST /api/auth/qr/poll { ticket, pollSecret }` → `pending` / `confirmed`（一次性返回 `token` + `user`）/ `expired` / `invalid`
+
+**安全设计**：
+- `ticket` 与 `pollSecret` 都是 256 位随机数，D1 只存 SHA-256 摘要；`pollSecret` 不进二维码，只留在电脑端内存里 —— 手机端（只知道 ticket）拿不到会话 token；
+- 票据一次性：电脑端领取时先原子 `DELETE` 再建会话，并发轮询只有一个能领到；手机端确认用 `status='pending'` 条件更新防重复确认；
+- 3 分钟过期；确认和领取时都重新校验账号状态（禁用账号无法登录）；确认接口与普通登录共用 `login:<ip>:<username>` 限流（20 次/15 分钟），不能借扫码接口绕过登录限流；
+- 已知取舍：扫码确认后电脑端直接登录（不额外弹窗确认），存在“别人扫了你的码、把你电脑登进他的账号”的理论风险（与常见扫码登录一致）；登录后的用户名显示在工作台侧栏。
+- 二维码在浏览器本地用 `assets/vendor/qrcode.min.js`（qrcode-generator 1.4.4，MIT）生成 SVG，不依赖外部 CDN，符合 `script-src 'self'` 的 CSP。
+- `assets/js/api.js` 的 401 清会话跳转改为豁免所有 `/auth/*` 路径（`/auth/qr/confirm` 的 401 是“密码错误”，不能把手机端页面跳走）。
 
 ## 已知遗留（后续阶段）
 

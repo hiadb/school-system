@@ -38,7 +38,8 @@ async function apiRequest(path, options) {
     try { data = JSON.parse(text); } catch (e) { data = null; }
   }
 
-  if (res.status === 401 && path.indexOf('/auth/login') !== 0) {
+  // /auth/* 下的 401 是“账号密码错误/票据无效”等业务结果，不代表会话失效，不做清会话跳转
+  if (res.status === 401 && path.indexOf('/auth/') !== 0) {
     if (typeof clearSession === 'function') clearSession();
     if (window.location.pathname !== '/login' && window.location.pathname !== '/login.html') {
       window.location.href = '/login.html';

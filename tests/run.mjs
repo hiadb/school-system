@@ -16,6 +16,7 @@ const migration = readFileSync(path.join(root, 'migrations', '0001_s1_sessions_a
 const migration0002 = readFileSync(path.join(root, 'migrations', '0002_class_data_versions.sql'), 'utf8');
 const migration0003 = readFileSync(path.join(root, 'migrations', '0003_student_profiles.sql'), 'utf8');
 const migration0004 = readFileSync(path.join(root, 'migrations', '0004_notices.sql'), 'utf8');
+const migration0005 = readFileSync(path.join(root, 'migrations', '0005_qr_login.sql'), 'utf8');
 
 const tests = [];
 function test(name, fn) {
@@ -29,6 +30,7 @@ function makeEnv() {
   DB.db.exec(migration0002);
   DB.db.exec(migration0003);
   DB.db.exec(migration0004);
+  DB.db.exec(migration0005);
   return { DB, ADMIN_REGISTRATION_KEY: 'test-admin-key-123' };
 }
 
@@ -216,6 +218,167 @@ test('登录失败限流：第 21 次起返回 429', async () => {
   }
   assert.equal(last.status, 429);
   assert.equal(last.data.code, 'RATE_LIMITED');
+});
+
+// ---------------------------------------------------------------------------
+// 扫码登录（0005）
+// ---------------------------------------------------------------------------
+
+test('扫码登录：创建票据→手机确认→电脑端轮询领取会话（一次性、pollSecret 隔离）', async () => {
+  const env = makeEnv();
+  seed(env);
+  await registerAdmin(env);
+
+  const start = await call(env, 'POST', '/api/auth/qr/start', { ip: '10.2.0.1' });
+  assert.equal(start.status, 200, JSON.stringify(start.data));
+  const { ticket, pollSecret } = start.data;
+  assert.match(ticket, /^[0-9a-f]{64}$/);
+  assert.match(pollSecret, /^[0-9a-f]{64}$/);
+  assert.ok(start.data.expiresAt > Date.now());
+
+  // 库里只存摘要，不存明文
+  const stored = env.DB.db.prepare('SELECT ticket_hash, poll_hash FROM qr_login_tickets').get();
+  assert.ok(stored);
+  assert.notEqual(stored.ticket_hash, ticket);
+  assert.notEqual(stored.poll_hash, pollSecret);
+  assert.notEqual(stored.ticket_hash, pollSecret);
+
+  // 初始 pending
+  let poll = await call(env, 'POST', '/api/auth/qr/poll', { ip: '10.2.0.1', body: { ticket, pollSecret } });
+  assert.equal(poll.status, 200);
+  assert.equal(poll.data.status, 'pending');
+
+  // 只有 ticket（没有 pollSecret）或 pollSecret 错误 → invalid，且不消耗票据
+  assert.equal((await call(env, 'POST', '/api/auth/qr/poll', { body: { ticket, pollSecret: 'f'.repeat(64) } })).data.status, 'invalid');
+  assert.equal((await call(env, 'POST', '/api/auth/qr/poll', { body: { ticket } })).status, 400);
+
+  // 手机端打开页面：pending
+  const info = await call(env, 'GET', `/api/auth/qr/info?ticket=${ticket}`, { ip: '10.2.0.2' });
+  assert.equal(info.status, 200);
+  assert.equal(info.data.status, 'pending');
+
+  // 密码错误：401，票据保持 pending，不消耗
+  const bad = await call(env, 'POST', '/api/auth/qr/confirm', {
+    ip: '10.2.0.2',
+    body: { ticket, username: 'admin1', password: 'wrong-pass-1' },
+  });
+  assert.equal(bad.status, 401);
+  assert.equal(bad.data.code, 'INVALID_CREDENTIALS');
+  assert.equal((await call(env, 'GET', `/api/auth/qr/info?ticket=${ticket}`)).data.status, 'pending');
+
+  // 正确密码：200，但响应里没有 token（手机端只确认，不能直接拿到会话）
+  const ok = await call(env, 'POST', '/api/auth/qr/confirm', {
+    ip: '10.2.0.2',
+    body: { ticket, username: 'admin1', password: 'admin-pass-123' },
+  });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.user.username, 'admin1');
+  assert.equal(ok.data.user.role, 'admin');
+  assert.equal(ok.data.token, undefined);
+
+  // 已确认的票据不能再次确认（换 IP 也不行）
+  const again = await call(env, 'POST', '/api/auth/qr/confirm', {
+    ip: '10.2.0.3',
+    body: { ticket, username: 'admin1', password: 'admin-pass-123' },
+  });
+  assert.equal(again.status, 409);
+  assert.equal(again.data.code, 'QR_USED');
+  assert.equal((await call(env, 'GET', `/api/auth/qr/info?ticket=${ticket}`)).data.status, 'confirmed');
+
+  // 电脑端凭 pollSecret 领取会话：一次性，token 可用
+  poll = await call(env, 'POST', '/api/auth/qr/poll', { ip: '10.2.0.1', body: { ticket, pollSecret } });
+  assert.equal(poll.status, 200);
+  assert.equal(poll.data.status, 'confirmed');
+  assert.equal(poll.data.user.role, 'admin');
+  assert.ok(poll.data.token);
+  const me = await call(env, 'GET', '/api/auth/me', { token: poll.data.token });
+  assert.equal(me.status, 200);
+  assert.equal(me.data.username, 'admin1');
+
+  // 领取后票据即删除：再次轮询 invalid；不能再确认
+  assert.equal((await call(env, 'POST', '/api/auth/qr/poll', { body: { ticket, pollSecret } })).data.status, 'invalid');
+  assert.equal((await call(env, 'POST', '/api/auth/qr/confirm', {
+    body: { ticket, username: 'admin1', password: 'admin-pass-123' },
+  })).status, 410);
+});
+
+test('扫码登录：票据过期失效；禁用账号无法确认/领取', async () => {
+  const env = makeEnv();
+  seed(env);
+  const adminToken = await registerAdmin(env);
+  const t = await registerUser(env, {
+    username: 'teacher1', password: 'password123', realName: '王老师', role: 'teacher', inviteCode: 'TCODE0001',
+  });
+  assert.equal(t.status, 200);
+  const teacherId = t.data.user.userId;
+
+  // 过期票据：info → expired；confirm → 410 QR_EXPIRED；poll → expired
+  let start = await call(env, 'POST', '/api/auth/qr/start', { ip: '10.3.0.1' });
+  env.DB.db.prepare('UPDATE qr_login_tickets SET expires_at = ?').run(Date.now() - 1000);
+  assert.equal((await call(env, 'GET', `/api/auth/qr/info?ticket=${start.data.ticket}`)).data.status, 'expired');
+  const confirmExpired = await call(env, 'POST', '/api/auth/qr/confirm', {
+    body: { ticket: start.data.ticket, username: 'teacher1', password: 'password123' },
+  });
+  assert.equal(confirmExpired.status, 410);
+  assert.equal(confirmExpired.data.code, 'QR_EXPIRED');
+  const pollExpired = await call(env, 'POST', '/api/auth/qr/poll', {
+    body: { ticket: start.data.ticket, pollSecret: start.data.pollSecret },
+  });
+  assert.equal(pollExpired.data.status, 'expired');
+
+  // 不存在的票据
+  assert.equal((await call(env, 'GET', '/api/auth/qr/info?ticket=deadbeef')).data.status, 'invalid');
+  assert.equal((await call(env, 'POST', '/api/auth/qr/confirm', {
+    body: { ticket: 'deadbeef', username: 'teacher1', password: 'password123' },
+  })).status, 410);
+
+  // 确认前账号已被禁用 → 403 ACCOUNT_DISABLED
+  start = await call(env, 'POST', '/api/auth/qr/start', { ip: '10.3.0.1' });
+  assert.equal((await call(env, 'PUT', `/api/admin/users/${teacherId}/toggle`, { token: adminToken })).data.status, 'disabled');
+  const blocked = await call(env, 'POST', '/api/auth/qr/confirm', {
+    body: { ticket: start.data.ticket, username: 'teacher1', password: 'password123' },
+  });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.data.code, 'ACCOUNT_DISABLED');
+
+  // 恢复账号 → 确认成功；领取前再被禁用 → 轮询领取 403，且票据已消耗
+  assert.equal((await call(env, 'PUT', `/api/admin/users/${teacherId}/toggle`, { token: adminToken })).data.status, 'active');
+  const ok = await call(env, 'POST', '/api/auth/qr/confirm', {
+    body: { ticket: start.data.ticket, username: 'teacher1', password: 'password123' },
+  });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  await call(env, 'PUT', `/api/admin/users/${teacherId}/toggle`, { token: adminToken });
+  const late = await call(env, 'POST', '/api/auth/qr/poll', {
+    body: { ticket: start.data.ticket, pollSecret: start.data.pollSecret },
+  });
+  assert.equal(late.status, 403);
+  assert.equal(late.data.code, 'ACCOUNT_DISABLED');
+  assert.equal((await call(env, 'POST', '/api/auth/qr/poll', {
+    body: { ticket: start.data.ticket, pollSecret: start.data.pollSecret },
+  })).data.status, 'invalid');
+});
+
+test('扫码登录：确认接口与登录共用限流（错误密码 20 次后 429）', async () => {
+  const env = makeEnv();
+  seed(env);
+  await registerAdmin(env);
+  const start = await call(env, 'POST', '/api/auth/qr/start', { ip: '10.4.0.1' });
+  let last;
+  for (let i = 0; i < 21; i++) {
+    last = await call(env, 'POST', '/api/auth/qr/confirm', {
+      ip: '10.4.0.1',
+      body: { ticket: start.data.ticket, username: 'admin1', password: 'wrong-password' },
+    });
+  }
+  assert.equal(last.status, 429);
+  assert.equal(last.data.code, 'RATE_LIMITED');
+
+  // 同一 IP+用户名 走普通登录同样被限流（共用限流键，无法绕过）
+  const login = await call(env, 'POST', '/api/auth/login', {
+    ip: '10.4.0.1',
+    body: { username: 'admin1', password: 'admin-pass-123' },
+  });
+  assert.equal(login.status, 429);
 });
 
 // ---------------------------------------------------------------------------

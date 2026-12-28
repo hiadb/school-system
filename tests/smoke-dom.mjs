@@ -20,6 +20,7 @@ DB.db.exec(await readFile(path.join(root, 'migrations/0001_s1_sessions_and_fixes
 DB.db.exec(await readFile(path.join(root, 'migrations/0002_class_data_versions.sql'), 'utf8'));
 DB.db.exec(await readFile(path.join(root, 'migrations/0003_student_profiles.sql'), 'utf8'));
 DB.db.exec(await readFile(path.join(root, 'migrations/0004_notices.sql'), 'utf8'));
+DB.db.exec(await readFile(path.join(root, 'migrations/0005_qr_login.sql'), 'utf8'));
 DB.db.exec(`
   INSERT INTO grades (grade_id, grade_name) VALUES ('g1', '高一');
   INSERT INTO classes (class_id, grade_id, class_name) VALUES ('g1_1', 'g1', '1班');
@@ -178,6 +179,57 @@ function check(name, cond, extra) {
   check('login.html 表单登录写入 token', !!window.localStorage.getItem('token'));
   check('login.html 无脚本错误', errors.length === 0, errors.join(' | '));
   window.close();
+}
+
+// 4.1b 扫码登录：电脑端切到「扫码登录」→ 渲染二维码 → 手机端 qr-login.html 输入账号密码确认 → 电脑端轮询写入 token
+{
+  const { window, document, errors } = await openPage('/login.html');
+  document.getElementById('tabQr').click();
+  const rendered = await waitFor(() => !!document.querySelector('#qrCode svg') && window.qrSession && !!window.qrSession.ticket, 3000);
+  check('login.html 扫码登录标签渲染二维码', rendered && document.querySelector('#qrCode svg').innerHTML.length > 100);
+  check('login.html 扫码登录隐藏账号密码表单', document.getElementById('loginForm').hidden === true && document.getElementById('qrPanel').hidden === false);
+  const ticket = rendered ? window.qrSession.ticket : '';
+  const pollSecret = rendered ? window.qrSession.pollSecret : '';
+
+  // 手机端扫码打开确认页
+  const phone = await openPage('/qr-login.html?t=' + encodeURIComponent(ticket));
+  const formShown = await waitFor(() => phone.document.getElementById('qrFormWrap').hidden === false, 3000);
+  check('qr-login.html 打开后显示确认表单', formShown);
+  phone.document.getElementById('username').value = 'teacher1';
+  phone.document.getElementById('password').value = 'password123';
+  phone.document.getElementById('qrLoginForm').dispatchEvent(new phone.window.Event('submit', { bubbles: true, cancelable: true }));
+  const confirmed = await waitFor(() => phone.document.getElementById('qrStateText').textContent.includes('已确认'), 3000);
+  check('qr-login.html 提交后显示已确认', confirmed, phone.document.getElementById('qrStateText').textContent);
+  check('qr-login.html 不在手机端保存会话 token', !phone.window.localStorage.getItem('token'));
+
+  // 电脑端轮询领取会话 → 写入 token 并跳转
+  const gotToken = await waitFor(() => !!window.localStorage.getItem('token'), 6000);
+  let user = {};
+  try { user = JSON.parse(window.localStorage.getItem('user') || '{}'); } catch { user = {}; }
+  check('login.html 电脑端轮询后写入 token 并登录 teacher1', gotToken && user.username === 'teacher1' && user.role === 'teacher', JSON.stringify(user));
+  check('login.html 扫码登录无脚本错误', errors.length === 0, errors.join(' | '));
+  check('qr-login.html 无脚本错误', phone.errors.length === 0, phone.errors.join(' | '));
+  phone.window.close();
+  window.close();
+
+  // 二维码过期后刷新按钮可用（重新生成新票据）
+  const { window: w2, document: d2, errors: e2 } = await openPage('/login.html');
+  d2.getElementById('tabQr').click();
+  await waitFor(() => w2.qrSession && !!w2.qrSession.ticket, 3000);
+  const firstTicket = w2.qrSession.ticket;
+  d2.getElementById('qrMask').hidden = false; // 模拟过期遮罩出现
+  d2.getElementById('qrRefresh').click();
+  const refreshed = await waitFor(() => !!w2.qrSession.ticket && w2.qrSession.ticket !== firstTicket, 3000);
+  check('login.html 点击刷新二维码生成新票据', refreshed && d2.getElementById('qrMask').hidden === true);
+  check('login.html 刷新二维码无脚本错误', e2.length === 0, e2.join(' | '));
+  w2.close();
+
+  // 无效票据打开手机页 → 提示无效，不显示表单
+  const bad = await openPage('/qr-login.html?t=not-a-real-ticket');
+  const badShown = await waitFor(() => bad.document.getElementById('qrStateText').textContent.includes('无效'), 3000);
+  check('qr-login.html 无效票据提示无效且不显示表单', badShown && bad.document.getElementById('qrFormWrap').hidden === true, bad.document.getElementById('qrStateText').textContent);
+  bad.window.close();
+  void pollSecret;
 }
 
 // 4.2 注册页：点击角色卡片（data-act=selectRole）切换选中
